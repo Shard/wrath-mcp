@@ -1600,6 +1600,12 @@ against the geometry a client has, under the edge drop's rules (`path_incomplete
 above): the surface under each sample read from just over it (terrain,
 vmap and game-object floors, the water over them), the line between two
 samples clear of models at 1y over the feet and of terrain rising over it.
+Terrain counts only for a body on or over it: one more than 1y under the
+heightmap at the last sample is in a hall or a cave the terrain roofs
+(Utgarde Keep's lie 130-150y under its mountain), where no client meets the
+terrain and the surface is the floor `Map::GetHeight` finds, as the core's
+own height read drops terrain over the point it looks from. The edge drop
+(`path_incomplete` above) reads its surfaces under the same rule.
 It lands where the curve first meets the surface; where it runs into a
 model or a hillside it comes down in the last column it crossed, at the
 time a fall from there takes (the speed it had is not carried: a
@@ -1983,8 +1989,9 @@ at the top of this document.
   (the step at which the drop guard's two bounds meet), each one's surface
   read from 1y over the last (terrain, vmap and game-object floors, or the
   water over them), each step a walkable slope with nothing at body height in
-  the way and nothing rising past that 1y — terrain by its own height, a
-  model or game-object surface (a ramp, an arched deck) by the level line at
+  the way and nothing rising past that 1y — terrain by its own height
+  (unless the last sample lies under the heightmap, in a hall or a cave it
+  roofs: "Arcs"), a model or game-object surface (a ramp, an arched deck) by the level line at
   the look's height from the last sample, which it would cross — with every
   sample, the one past the lip included, within 10y of the route's end (the
   start snap's own leg, the other way) and never past the request, to the

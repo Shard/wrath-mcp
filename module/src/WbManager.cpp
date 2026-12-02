@@ -3554,6 +3554,20 @@ namespace WrathBench
     // passes between two samples.
     static constexpr float EDGE_SAMPLE_STEP = DROP_MIN_DZ / DROP_SLOPE;
 
+    // Whether `p` lies under the terrain heightmap at its own column, by more
+    // than the look's 1y: a body in a dungeon or a cave the terrain roofs.
+    // Utgarde Keep's halls lie 130-150y under the mountain's heightmap, which
+    // no client inside meets: Map::GetHeight itself drops the terrain over the
+    // point it looks from (its map height only at or over the grid's), and so
+    // must every test here that takes terrain over a point for ground a body
+    // ran into. Without that, every surface read in such a hall was a climb,
+    // and a knockback's arc found no landing and fell through the floor.
+    static bool UnderTerrain(Map* map, WbVec const& p)
+    {
+        float const g = map->GetGridHeight(p.x, p.y);
+        return g > INVALID_HEIGHT && g > p.z + EDGE_LOOK_OFFSET;
+    }
+
     // The surface a character over (x, y) stands or lands on, looking down
     // from `top`: the first solid surface Map::GetHeight finds (terrain, vmap
     // and game-object floors, the geometry a client has), or the water over
@@ -3561,11 +3575,15 @@ namespace WrathBench
     // FootUnderSurface reads the liquid). INVALID_HEIGHT when there is no
     // surface within `search`. `climb` when the terrain itself rises over
     // `top` there: GetHeight does not see terrain over the point it looks
-    // from, and would answer with what lies under it.
-    static float SurfaceUnder(Unit* mover, float x, float y, float top, float search, bool* climb)
+    // from, and would answer with what lies under it. Only for a body that
+    // comes from on or over the terrain (`from`, the last point it stood or
+    // flew at): one under the heightmap where it was (UnderTerrain) is in a
+    // dungeon or a cave the terrain roofs, which it never meets, and the
+    // surface under it is the floor GetHeight finds.
+    static float SurfaceUnder(Unit* mover, float x, float y, float top, float search, WbVec const& from, bool* climb)
     {
         Map* map = mover->GetMap();
-        *climb = map->GetGridHeight(x, y) > top;
+        *climb = !UnderTerrain(map, from) && map->GetGridHeight(x, y) > top;
         if (*climb)
             return INVALID_HEIGHT;
         float const g = map->GetHeight(mover->GetPhaseMask(), x, y, top, true, search);
@@ -3586,7 +3604,11 @@ namespace WrathBench
     static bool FlightEndLands(Unit* mover, float x, float y, float z, float* ground)
     {
         bool climb = false;
-        *ground = SurfaceUnder(mover, x, y, z + FLIGHT_LAND_TOLERANCE, 2.0f * FLIGHT_LAND_TOLERANCE, &climb);
+        // The end itself is `from`, so `climb` cannot fire here (an end under
+        // the terrain is under it at its own column); kept on purpose, as the
+        // same guard every SurfaceUnder caller makes. PlanFlight refuses a
+        // line under the terrain, so no flight ends there anyway.
+        *ground = SurfaceUnder(mover, x, y, z + FLIGHT_LAND_TOLERANCE, 2.0f * FLIGHT_LAND_TOLERANCE, WbVec{ x, y, z }, &climb);
         if (climb || *ground <= INVALID_HEIGHT || std::fabs(*ground - z) > FLIGHT_LAND_TOLERANCE)
             return false;
         return !WaterPoseAt(mover, x, y, *ground).swimming;
@@ -3682,7 +3704,7 @@ namespace WrathBench
             bool climb = false;
             // The look reaches the request's own height and the default
             // search past it, so a fall toward the request finds its floor.
-            float const s = SurfaceUnder(mover, next.x, next.y, top, std::max(DEFAULT_HEIGHT_SEARCH, top - z + DEFAULT_HEIGHT_SEARCH), &climb);
+            float const s = SurfaceUnder(mover, next.x, next.y, top, std::max(DEFAULT_HEIGHT_SEARCH, top - z + DEFAULT_HEIGHT_SEARCH), prev, &climb);
             if (climb)
                 return refuse("climb");
             if (s <= INVALID_HEIGHT)
@@ -3760,7 +3782,7 @@ namespace WrathBench
                     break;
                 }
                 bool climb = false;
-                float const s = SurfaceUnder(mover, here.x, here.y, body + EDGE_LOOK_OFFSET, fallSearch, &climb);
+                float const s = SurfaceUnder(mover, here.x, here.y, body + EDGE_LOOK_OFFSET, fallSearch, prevArc, &climb);
                 if (s <= INVALID_HEIGHT && !climb)
                     return refuse("no_surface");
                 if (climb || s >= body)
@@ -3814,7 +3836,7 @@ namespace WrathBench
                 if (!lookClear(landing, next, top))
                     break;
                 bool climb = false;
-                float const s = SurfaceUnder(mover, next.x, next.y, top, fallSearch, &climb);
+                float const s = SurfaceUnder(mover, next.x, next.y, top, fallSearch, landing, &climb);
                 if (climb || s <= INVALID_HEIGHT)
                     break;
                 next.z = s;
@@ -3902,7 +3924,7 @@ namespace WrathBench
                     if (!lookClear(p, n, top))
                         return refuse("snap_climb");
                     bool climb = false;
-                    float const s = SurfaceUnder(mover, n.x, n.y, top, DEFAULT_HEIGHT_SEARCH, &climb);
+                    float const s = SurfaceUnder(mover, n.x, n.y, top, DEFAULT_HEIGHT_SEARCH, p, &climb);
                     if (climb)
                         return refuse("snap_climb");
                     if (s <= INVALID_HEIGHT)
@@ -6173,7 +6195,9 @@ namespace WrathBench
     // higher of it and the last one (SurfaceUnder: terrain, vmap and
     // game-object floors, or the water over them), the line between two
     // samples clear of models at the look's height (Map::isInLineOfSight)
-    // and of terrain rising over it. It lands where it first meets the
+    // and of terrain rising over it, for a body on or over the terrain (a
+    // body under it, UnderTerrain, is in a hall the terrain roofs and meets
+    // only the models' floors and walls). It lands where it first meets the
     // surface under it, between the two samples where the curve crosses it;
     // where it runs into a model or a hillside it comes down in the last
     // column it crossed, at the time a fall from there takes (the speed it
@@ -6191,9 +6215,12 @@ namespace WrathBench
         a.intoWater = false;
         bool const across = std::fabs(a.vx) > 0.001f || std::fabs(a.vy) > 0.001f;
         WbVec prev{ a.x0, a.y0, a.z0 };
+        // Each sample's surface is read as the body comes from the last one
+        // (`prev`): terrain over it is a hillside only for a body that was on
+        // or over the terrain there, never in a hall the terrain roofs.
         auto groundUnder = [&](WbVec const& at, float top) {
             bool climb = false;
-            float const s = SurfaceUnder(mover, at.x, at.y, top, std::max(DEFAULT_HEIGHT_SEARCH, top - at.z + DEFAULT_HEIGHT_SEARCH), &climb);
+            float const s = SurfaceUnder(mover, at.x, at.y, top, std::max(DEFAULT_HEIGHT_SEARCH, top - at.z + DEFAULT_HEIGHT_SEARCH), prev, &climb);
             return climb ? INVALID_HEIGHT : s;
         };
         auto land = [&](WbVec const& at, uint32 ms) {
@@ -6210,7 +6237,7 @@ namespace WrathBench
             WbVec const here = ArcPointAt(a, ms);
             float const top = std::max(prev.z, here.z) + EDGE_LOOK_OFFSET;
             bool const blocked = across
-                && (map->GetGridHeight(here.x, here.y) > here.z + EDGE_LOOK_OFFSET
+                && ((!UnderTerrain(map, prev) && map->GetGridHeight(here.x, here.y) > here.z + EDGE_LOOK_OFFSET)
                     || !map->isInLineOfSight(prev.x, prev.y, prev.z + EDGE_LOOK_OFFSET, here.x, here.y, here.z + EDGE_LOOK_OFFSET,
                         phase, LINEOFSIGHT_ALL_CHECKS, VMAP::ModelIgnoreFlags::Nothing));
             if (blocked)
