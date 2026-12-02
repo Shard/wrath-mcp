@@ -717,6 +717,20 @@ Wire protocol: unchanged, `1`. Every wire change below is an addition.
 
 ### Fixed
 
+- A knockback in a dungeon that lies under the map's terrain no longer
+  throws the character through the floor. The module flies a knockback (and
+  a jump, and a fall after can-fly is lost) as an arc that lands on the first
+  surface under it, and it took terrain rising over a sample for a hillside
+  the body ran into. In Utgarde Keep the heightmap lies 130-150y over the
+  halls, so every sample was a "climb", no landing was found, and the arc's
+  heartbeats carried the body down through the floor until the server's
+  out-of-map check killed it: 11 of 35 deaths in one party run, at z -120
+  to -470. Terrain now counts only for a body on or over it; one under the
+  heightmap at its last point lands on the floor `Map::GetHeight` finds
+  there, as the core's own height read drops terrain over the point it
+  looks from. The edge drop's surface reads take the same rule, so a forced
+  `move_to` off a ledge in such a dungeon is no longer refused as a climb.
+
 - A `move_to` toward a unit whose z sat a hair under its floor no longer
   plans to the terrain under the dungeon. The module read the ground under
   a unit target (`guid`) by looking down from exactly its z, which misses a
