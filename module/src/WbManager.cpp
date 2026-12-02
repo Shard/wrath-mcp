@@ -16,13 +16,17 @@
 
 #include "AccountMgr.h"
 #include "AchievementMgr.h"
+#include "Cell.h"
+#include "CellImpl.h"
 #include "ChatCommandHelpers.h"
 #include "Config.h"
 #include "CryptoHash.h"
 #include "CryptoRandom.h"
 #include "DatabaseEnv.h"
 #include "DBCStores.h"
+#include "GameObject.h"
 #include "GameTime.h"
+#include "GridNotifiers.h"
 #include "Item.h"
 #include "ItemTemplate.h"
 #include "Log.h"
@@ -2034,6 +2038,171 @@ namespace WrathBench
                 return t;
         }
         return nullptr;
+    }
+
+    // Closed doors on a ground walk (docs/CONTRACTS.md "Pathing"). The mmaps
+    // are built without game objects, so the mesh routes through a doorway
+    // whatever the door's state, and a client's character cannot walk
+    // through a door that is shut. The test is the core's own line-of-sight
+    // test against one game object's model (GameObjectModel::intersectRay,
+    // as DynamicMapTree::isInLineOfSight runs it), narrowed to doors
+    // (GAMEOBJECT_TYPE_DOOR): the whole dynamic tree would newly refuse the
+    // cages, crates and wagons the mesh routes through today. A door's
+    // collision is on exactly when the server holds it shut (GO_STATE_READY,
+    // GameObject::SetGoState) and no `disables` entry switches it off
+    // (GameObject::EnableCollision); intersectRay sees only a model whose
+    // collision is on, in the mover's phase, of a spawned door. A door with
+    // no model loaded has no geometry to test and is not seen, as the core's
+    // line of sight does not see it.
+    static constexpr float DOOR_BODY_FRACTION = 0.5f; // the line is tested at mid-body (the collision height's half) over the route
+    static constexpr float DOOR_STANDOFF = 1.0f;      // a walk stops this far short of the door's face along the route
+    static constexpr float DOOR_INSIDE_PROBE = 2.5f;  // a start this close to a hit is tested for being inside the model (thicker than any door slab)
+    static constexpr float DOOR_SEARCH_MARGIN = 20.0f; // past the route's own extent: a door's model reaches this far from its position
+
+    // Doors with a collision model in the mover's phase whose cells lie
+    // within `radius` of (cx, cy), in grids that are loaded (Map::Visit
+    // skips the rest; a door in an unloaded grid is not in the world and
+    // collides with nothing). Open or shut: a walk keeps the ones its
+    // segment crosses and tests them again as it goes.
+    static uint32 DoorsAround(Unit* mover, float cx, float cy, float radius, std::vector<GameObject*>& out)
+    {
+        uint32 scanned = 0;
+        auto collect = [&](GameObject* go) {
+            ++scanned;
+            if (go->GetGoType() == GAMEOBJECT_TYPE_DOOR && go->m_model && go->IsInWorld())
+                out.push_back(go);
+        };
+        Acore::GameObjectWorker<decltype(collect)> worker(mover, collect);
+        Cell::VisitObjects(cx, cy, mover->GetMap(), worker, radius);
+        return scanned;
+    }
+
+    // The body's line over a route segment: a to b, `lift` over each.
+    static bool BodyLine(WbVec const& a, WbVec const& b, float lift, G3D::Vector3& from, G3D::Vector3& dir, float& len)
+    {
+        from = G3D::Vector3(a.x, a.y, a.z + lift);
+        G3D::Vector3 const to(b.x, b.y, b.z + lift);
+        len = (to - from).magnitude();
+        if (!(len > 0.0001f))
+            return false;
+        dir = (to - from) / len;
+        return true;
+    }
+
+    // Whether the segment's body line enters the door's model bounds at all,
+    // open or shut (GameObjectModel::GetBounds, the world-space box the
+    // dynamic tree holds it by): the walk's candidates for its segment.
+    static bool DoorBoundsCrossed(GameObject const* door, WbVec const& a, WbVec const& b, float lift)
+    {
+        G3D::Vector3 from, dir;
+        float len = 0.0f;
+        if (!door->m_model || !BodyLine(a, b, lift, from, dir, len))
+            return false;
+        float const t = G3D::Ray(from, dir).intersectionTime(door->m_model->GetBounds());
+        return t != G3D::inf() && t <= len;
+    }
+
+    // Where along a to b (yards from a) a door that is shut stops a body
+    // walking it, `lift` over the segment; false when it does not. The
+    // nearest face is taken (StopAtFirstHit false: the first hit found need
+    // not be the nearest). The model's triangles are hit from either side, so
+    // a body already inside the model — a character staged against a door or
+    // shut in by it — would be stopped by the face it leaves through: a hit
+    // within DOOR_INSIDE_PROBE of the start with the same model also behind
+    // the start is a body leaving, and is not stopped. A body against the
+    // door's outer face has nothing of it behind, and is.
+    static bool DoorStops(GameObject const* door, WbVec const& a, WbVec const& b, float lift, uint32 phase, float* along)
+    {
+        GameObjectModel const* model = door->m_model;
+        if (!model || !model->isEnabled())
+            return false;
+        G3D::Vector3 from, dir;
+        float len = 0.0f;
+        if (!BodyLine(a, b, lift, from, dir, len))
+            return false;
+        float dist = len;
+        if (!model->intersectRay(G3D::Ray(from, dir), dist, false, phase, VMAP::ModelIgnoreFlags::Nothing))
+            return false;
+        if (dist <= DOOR_INSIDE_PROBE)
+        {
+            float back = DOOR_INSIDE_PROBE;
+            if (model->intersectRay(G3D::Ray(from, -dir), back, false, phase, VMAP::ModelIgnoreFlags::Nothing))
+                return false;
+        }
+        *along = dist;
+        return true;
+    }
+
+    // The point DOOR_STANDOFF short of `along` on a to b (never behind a),
+    // at the route's own height there: the feet, not the body's line.
+    static WbVec DoorStandOff(WbVec const& a, WbVec const& b, float along)
+    {
+        float const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+        float const len = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (!(len > 0.0001f))
+            return a;
+        float const t = std::clamp((along - DOOR_STANDOFF) / len, 0.0f, 1.0f);
+        return { a.x + dx * t, a.y + dy * t, a.z + dz * t };
+    }
+
+    // The first shut door on a ground route, in route order: its segment,
+    // how far along it the door's face is, and the door. A segment with an
+    // end aboard a transport is not tested (a transport's own model is not a
+    // door, and a passenger's line is in a moving frame). `scanned` is how
+    // many game objects the search visited, for the audit.
+    struct DoorHit
+    {
+        size_t seg{0};
+        float along{0};
+        uint64_t guid{0};
+        uint32 entry{0};
+    };
+    static bool FirstShutDoor(Unit* mover, std::vector<WbVec> const& pts, DoorHit& hit, uint32* scanned, uint32* doorsNear)
+    {
+        *scanned = 0;
+        *doorsNear = 0;
+        if (pts.size() < 2)
+            return false;
+        float minX = pts[0].x, maxX = pts[0].x, minY = pts[0].y, maxY = pts[0].y;
+        for (WbVec const& p : pts)
+        {
+            minX = std::min(minX, p.x); maxX = std::max(maxX, p.x);
+            minY = std::min(minY, p.y); maxY = std::max(maxY, p.y);
+        }
+        float const cx = (minX + maxX) / 2.0f, cy = (minY + maxY) / 2.0f;
+        float const radius = std::sqrt((maxX - minX) * (maxX - minX) + (maxY - minY) * (maxY - minY)) / 2.0f + DOOR_SEARCH_MARGIN;
+        std::vector<GameObject*> doors;
+        *scanned = DoorsAround(mover, cx, cy, radius, doors);
+        *doorsNear = uint32(doors.size());
+        if (doors.empty())
+            return false;
+        float const lift = mover->GetCollisionHeight() * DOOR_BODY_FRACTION;
+        uint32 const phase = mover->GetPhaseMask();
+        for (size_t i = 0; i + 1 < pts.size(); ++i)
+        {
+            float best = FLT_MAX;
+            GameObject const* stop = nullptr;
+            for (GameObject const* d : doors)
+            {
+                float along = 0.0f;
+                if (DoorStops(d, pts[i], pts[i + 1], lift, phase, &along) && along < best)
+                {
+                    best = along;
+                    stop = d;
+                }
+            }
+            if (!stop)
+                continue;
+            Map* map = mover->GetMap();
+            if (FindTransportAt(map, pts[i].x, pts[i].y, pts[i].z) || FindTransportAt(map, pts[i + 1].x, pts[i + 1].y, pts[i + 1].z))
+                continue;
+            hit.seg = i;
+            hit.along = best;
+            hit.guid = stop->GetGUID().GetRawValue();
+            hit.entry = stop->GetEntry();
+            return true;
+        }
+        return false;
     }
 
     // The "client" clock: milliseconds since the session was created
@@ -4214,6 +4383,13 @@ namespace WrathBench
         }
         m.hasDrop = false;
         m.hasSurfaceZ = false;
+        // A door shut across the walk (TickMover): the route ended short of
+        // it, and how far it got is where the walk stopped.
+        if (m.doorStop && std::strcmp(status, "path_incomplete") == 0)
+            w.Raw("reachedPos", Json::Writer().Add("x", (double)m.destX).Add("y", (double)m.destY).Add("z", (double)m.destZ).Str());
+        m.doorStop = false;
+        m.doorSeg = SIZE_MAX;
+        m.doors.clear();
         EmitEvent(s, "WB_MOVE_RESULT", 0xFF01, w.Str());
     }
 
@@ -4562,6 +4738,44 @@ namespace WrathBench
                         a.Add("fromStart", true).Add("firstReason", ed.firstReason);
                     Audit(*s, "action", a.Str());
                 }
+                // A shut door across the route the walk would take (FirstShutDoor):
+                // refused as a route the mesh does not have is, path_incomplete
+                // with how far the walk gets, DOOR_STANDOFF short of the door's
+                // face, and nothing moved. Judged on the route as settled, so a
+                // forced route (a ledge walked) is judged too: `force` is for
+                // ledges, and no client walks through a door. Audited as
+                // move_door with what the search cost.
+                if (!r.status)
+                {
+                    auto const t0 = std::chrono::steady_clock::now();
+                    DoorHit hit;
+                    uint32 scanned = 0, doorsNear = 0;
+                    bool const shut = FirstShutDoor(mover, r.points, hit, &scanned, &doorsNear);
+                    int64_t const costUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now() - t0).count();
+                    if (shut)
+                    {
+                        WbVec const stop = DoorStandOff(r.points[hit.seg], r.points[hit.seg + 1], hit.along);
+                        r.status = "path_incomplete";
+                        r.hasReached = true;
+                        r.reachedX = stop.x; r.reachedY = stop.y; r.reachedZ = stop.z;
+                        r.hasMeshZ = false;
+                        r.points.resize(hit.seg + 1);
+                        r.points.push_back(stop);
+                    }
+                    if (doorsNear)
+                    {
+                        Json::Writer a;
+                        a.Add("op", "move_door").Add("moveId", moveId).Add("shut", shut)
+                            .Add("scanned", scanned).Add("doors", doorsNear).Add("costUs", costUs);
+                        if (shut)
+                            a.AddGuid("door", hit.guid).Add("entry", hit.entry).Add("seg", (uint64_t)hit.seg)
+                                .Add("along", (double)hit.along)
+                                .Raw("reachedPos", Json::Writer().Add("x", (double)r.reachedX).Add("y", (double)r.reachedY)
+                                    .Add("z", (double)r.reachedZ).Str());
+                        Audit(*s, "action", a.Str());
+                    }
+                }
             }
         }
         // The resolved polyline, at dispatch, so a diagnosis reads the route
@@ -4616,6 +4830,9 @@ namespace WrathBench
         m.reqX = x; m.reqY = y; m.reqZ = z;
         m.hasDrop = false;
         m.hasSurfaceZ = false;
+        m.doorSeg = SIZE_MAX;
+        m.doors.clear();
+        m.doorStop = false;
         m.force = force;
         m.inFall = false;
         m.fallStartMs = 0;
@@ -6668,7 +6885,7 @@ namespace WrathBench
             // the stop.
             m.stopDeadlineMs += Walk::StallMs(elapsedMs);
             if (mover->GetExactDist2d(m.destX, m.destY) < 2.5f)
-                FinishMove(s, "arrived");
+                FinishMove(s, m.doorStop ? "path_incomplete" : "arrived");
             else if (nowMs > m.stopDeadlineMs)
                 FinishMove(s, "interrupted");
             return;
@@ -6779,6 +6996,76 @@ namespace WrathBench
                         m.inFall = true;
                         m.fallStartMs = nowMs;
                         m.fallMs = FallMs(mover, a, b);
+                    }
+                }
+            }
+            // A door shut across the walk: one the planning test did not see
+            // shut (it closed since, or its grid was not loaded then) is
+            // tested as the walk goes, by the same test (DoorStops). On
+            // entering a segment the doors whose model bounds its body line
+            // crosses are gathered, open or shut (usually none, and then
+            // nothing more is done); every tick on it they are tested from
+            // where the body is to the segment's end. A shut one ends the
+            // route DOOR_STANDOFF short of its face: the walker runs to there,
+            // stops as at any route's end, and the verdict is path_incomplete
+            // with that point. A door that shuts within a tick of the body
+            // reaching it is not caught, nor one shut on a body inside it (it
+            // is leaving). Not mid-fall, not on a flown leg (judged by line of
+            // sight), and not on a segment with an end aboard a transport.
+            if (!m.flying && !m.inFall)
+            {
+                float const lift = mover->GetCollisionHeight() * DOOR_BODY_FRACTION;
+                if (m.doorSeg != m.seg)
+                {
+                    m.doorSeg = m.seg;
+                    m.doors.clear();
+                    Map* map = mover->GetMap();
+                    if (!FindTransportAt(map, a.x, a.y, a.z) && !FindTransportAt(map, b.x, b.y, b.z))
+                    {
+                        std::vector<GameObject*> around;
+                        DoorsAround(mover, (a.x + b.x) / 2.0f, (a.y + b.y) / 2.0f,
+                            std::sqrt(sx * sx + sy * sy) / 2.0f + DOOR_SEARCH_MARGIN, around);
+                        for (GameObject const* d : around)
+                            if (DoorBoundsCrossed(d, a, b, lift))
+                                m.doors.push_back(d->GetGUID().GetRawValue());
+                    }
+                }
+                if (!m.doors.empty())
+                {
+                    float const t0 = m.segDone / segLen;
+                    WbVec const here{ a.x + sx * t0, a.y + sy * t0, a.z + sz * t0 };
+                    uint32 const phase = mover->GetPhaseMask();
+                    float best = FLT_MAX;
+                    GameObject const* shut = nullptr;
+                    for (uint64_t const guid : m.doors)
+                    {
+                        GameObject const* d = mover->GetMap()->GetGameObject(ObjectGuid(guid));
+                        float along = 0.0f;
+                        if (d && DoorStops(d, here, b, lift, phase, &along) && along < best)
+                        {
+                            best = along;
+                            shut = d;
+                        }
+                    }
+                    if (shut)
+                    {
+                        // The route now ends at the stand-off: points[seg] (a)
+                        // stays, b is replaced. Shrinking never reallocates, so
+                        // the vector keeps its storage; `a` and `b` are read
+                        // afresh at the top of the loop.
+                        WbVec const stop = DoorStandOff(here, b, best);
+                        m.points.resize(m.seg + 1);
+                        m.points.push_back(stop);
+                        m.destX = stop.x; m.destY = stop.y; m.destZ = stop.z;
+                        m.doorStop = true;
+                        m.hasMeshZ = false;
+                        Audit(s, "action", Json::Writer().Add("op", "move_door").Add("moveId", m.moveId).Add("shut", true)
+                            .Add("walking", true).AddGuid("door", shut->GetGUID().GetRawValue()).Add("entry", shut->GetEntry())
+                            .Add("seg", (uint64_t)m.seg).Add("along", (double)best)
+                            .Raw("reachedPos", Json::Writer().Add("x", (double)stop.x).Add("y", (double)stop.y).Add("z", (double)stop.z).Str())
+                            .Str());
+                        m.doors.clear();
+                        continue;
                     }
                 }
             }

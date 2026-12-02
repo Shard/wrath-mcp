@@ -1980,6 +1980,30 @@ at the top of this document.
   so the agent can route around or approach from another side; its z can be
   a level away from the request (a search that ran out on a hillside over a
   tunnel). Nothing moved.
+  A door the server holds shut ends a route the same way. The mmaps are
+  built without game objects, so the mesh routes through a doorway whatever
+  its door's state; a walked route (not a flown leg, which line of sight
+  already judges, nor the straight leg onto or off a transport) is tested
+  segment by segment at mid-body height (half the mover's collision height
+  over the route) against the models of the doors near it
+  (`GAMEOBJECT_TYPE_DOOR` only, so the cages, crates and wagons the mesh
+  routes through are not), with the core's own test for one object's model
+  (`GameObjectModel::intersectRay`), which sees a door only while its
+  collision is on: shut (`GO_STATE_READY`), spawned, in the mover's phase,
+  and not switched off by a `disables` entry. A door with no collision model
+  is not seen, as the core's line of sight does not see it. The first shut
+  door across the route answers `path_incomplete` with `reachedPos` 1y short
+  of its face along the route (or the start of the segment it stands across,
+  when that is nearer), and nothing moved; `force` does not pass it
+  (it is for ledges). A body already inside a door's model (placed there,
+  or shut in as it closed) is let out either way; one standing against its
+  outer face is not let through. A door that shuts across a walk
+  already dispatched, or one whose grid was not loaded when it was planned,
+  is found by the same test as the walk enters each segment and on every
+  tick along it: the walk runs on to 1y short of the door's face, stops
+  there as at any route's end, and answers `path_incomplete` with that
+  point as `reachedPos`, after part of the walk (one that shuts within a
+  tick of the body reaching it is not caught). Logged as `op: "move_door"`.
   A request more than 2y below where the route ends is not refused there
   (operator decision, 2026-10-28). The mesh is built per connected surface,
   so a plateau whose sides are too steep to walk has no route down that
@@ -2930,6 +2954,15 @@ its request is (within the smooth path's slop, above) logs
 `op: "move_end_slop"` after the drop guard has settled the step, with its
 `status` (`ok`, or the guard's verdict) and `to`, the request as resolved;
 the walk itself ends at that x,y at the start's z.
+A ground route with a door near it (a `GAMEOBJECT_TYPE_DOOR` with a
+collision model within 20y of the route's extent; the door test under
+`path_incomplete`) logs `op: "move_door"` at planning with `shut` (whether
+one stops the route), `scanned` (the game objects the grid search visited),
+`doors` (the doors among them) and `costUs`, and when one does, `door` (its
+guid), `entry`, `seg` (the route segment it stands across), `along` (yards
+from that segment's start to its face) and `reachedPos`. A door found shut
+during the walk logs the same record with `walking: true` and no search
+figures.
 Each `move_to` that reaches the mesh also logs one `op: "move_path"` record at
 dispatch — `moveId`, `status` (`"ok"` when the walk was dispatched, else the
 `WB_MOVE_RESULT` status), `pointCount`, `points` (the resolved polyline,

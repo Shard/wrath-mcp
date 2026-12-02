@@ -168,6 +168,9 @@ namespace WrathBench
         uint64_t moverGuid{0};      // the unit this walk drives when it is not the character (a vehicle, a possessed unit); 0 for the character
         bool flying{false};         // a straight flown leg: flight speed, no water, no ledges; areatriggers only for the character's own
         float pitch{0};             // a flown leg's pitch, the line's own slope (radians, up positive)
+        size_t doorSeg{SIZE_MAX};   // the segment `doors` was gathered for (TickMover)
+        std::vector<uint64_t> doors; // ... the doors whose model bounds its body line crosses, open or shut, by guid
+        bool doorStop{false};       // a door shut across the walk: the route ends short of it and the verdict is `path_incomplete`
     };
 
     // Per-token headless session. See docs/METHODOLOGY.md ("Client fidelity")
