@@ -3604,6 +3604,10 @@ namespace WrathBench
     static bool FlightEndLands(Unit* mover, float x, float y, float z, float* ground)
     {
         bool climb = false;
+        // The end itself is `from`, so `climb` cannot fire here (an end under
+        // the terrain is under it at its own column); kept on purpose, as the
+        // same guard every SurfaceUnder caller makes. PlanFlight refuses a
+        // line under the terrain, so no flight ends there anyway.
         *ground = SurfaceUnder(mover, x, y, z + FLIGHT_LAND_TOLERANCE, 2.0f * FLIGHT_LAND_TOLERANCE, WbVec{ x, y, z }, &climb);
         if (climb || *ground <= INVALID_HEIGHT || std::fabs(*ground - z) > FLIGHT_LAND_TOLERANCE)
             return false;

@@ -728,8 +728,11 @@ Wire protocol: unchanged, `1`. Every wire change below is an addition.
   to -470. Terrain now counts only for a body on or over it; one under the
   heightmap at its last point lands on the floor `Map::GetHeight` finds
   there, as the core's own height read drops terrain over the point it
-  looks from. The edge drop's surface reads take the same rule, so a forced
-  `move_to` off a ledge in such a dungeon is no longer refused as a climb.
+  looks from. The edge drop's surface reads take the same rule, so in such
+  a dungeon a `move_to` toward a point below a ledge, which answered
+  `path_incomplete` (the walk on refused as a climb), now answers as the
+  edge drop does anywhere else: `drop` with `reachedPos`, `dz` and `target`
+  unforced, and with `force` the walk, the fall and the leg below.
 
 - A `move_to` toward a unit whose z sat a hair under its floor no longer
   plans to the terrain under the dungeon. The module read the ground under
