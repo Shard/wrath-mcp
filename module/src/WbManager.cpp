@@ -4012,9 +4012,22 @@ namespace WrathBench
     // stands on). The ground height at x,y is terrain and model geometry a
     // client has too (Map::GetHeight over maps/vmaps/GO models), so the module
     // resolves it before pathing: first for a unit target, as a fallback after
-    // a `target_off_mesh` for any point. Map::GetHeight looks down from the
-    // z it is given, so a request under the ground (a z read off a lower
-    // level, often the character's own) gets no ground height; the mesh's
+    // a `target_off_mesh` for any point. The ground is read with the lift the
+    // core's own height reads use (WorldObject::GetMapHeight): looking down
+    // from the mover's collision height, at least 2y (Z_OFFSET_FIND_HEIGHT,
+    // from which NormalizePath settles a player's path points), over the
+    // request. Map::GetHeight
+    // looks down from exactly the z it is given, and a z a hair under its
+    // floor misses the floor; the 50y search then finds nothing in a
+    // dungeon's WMO and the answer is the map's terrain heightmap, which in
+    // Drak'Tharon Keep lies 100y under the rooms and carries mesh of its own:
+    // a creature at z 28.58 over a floor at 28.59 read as ground at -75.2,
+    // and the route to it there was path_incomplete from 3.9y short. A unit
+    // target's route at the ground it read stands only when the mesh routes
+    // it; refused, the z asked for is tried, and its route is the walk when
+    // the mesh has one. A request deeper under the ground than the lift
+    // (often a z read off a lower level, the character's own) still gets no
+    // ground height of its own; the mesh's
     // walkable level over x,y is tried after both when it is the only level
     // in the column (MeshLevelsAt) and the request rests on no ground of its
     // own, and a request whose column holds two or more levels is not guessed
@@ -4025,7 +4038,7 @@ namespace WrathBench
     {
         if (usedGroundZ) *usedGroundZ = false;
         if (usedMeshZ) *usedMeshZ = false;
-        float groundZ = mover->GetMap()->GetHeight(mover->GetPhaseMask(), x, y, z, true);
+        float groundZ = mover->GetMapHeight(x, y, z);
         bool haveGround = groundZ > INVALID_HEIGHT && std::fabs(groundZ - z) > 0.5f;
         if (groundZOut) *groundZOut = haveGround ? groundZ : z;
 
@@ -4050,7 +4063,7 @@ namespace WrathBench
         // The last rung: the walkable level over x,y, when the mesh has
         // exactly one level in the column there (MeshLevelsAt), the request
         // is under it, and the request rests on no geometry of its own (no
-        // ground height within MESH_LEVEL_MERGE of z, looking down from it).
+        // ground height within MESH_LEVEL_MERGE of z, as read above).
         // That is a z buried in the terrain or in the air under a deck: a
         // stale or wrong one (the character's own, from a lower stretch of
         // road), and the level above is its one reading. A request resting on
@@ -4078,12 +4091,26 @@ namespace WrathBench
         if (unitTarget && haveGround)
         {
             PathResolve r = ResolvePathAt(mover, x, y, groundZ, z, force);
+            if (!r.status)
+            {
+                if (usedGroundZ) *usedGroundZ = true;
+                return r;
+            }
+            // The ground reading is a planning hint for the unit's z, not a
+            // verdict over it: when the mesh refuses the route to the ground
+            // it read and routes the z asked for, the walk is that route.
+            PathResolve atZ = ResolvePathAt(mover, x, y, z, z, force);
+            if (!atZ.status)
+            {
+                if (groundZOut) *groundZOut = z;
+                return atZ;
+            }
             if (!isTargetOffMesh(r))
             {
                 if (usedGroundZ) *usedGroundZ = true;
                 return r;
             }
-            return meshLevel(ResolvePathAt(mover, x, y, z, z, force));
+            return meshLevel(std::move(atZ));
         }
         PathResolve r = ResolvePathAt(mover, x, y, z, z, force);
         if (isTargetOffMesh(r) && haveGround)
