@@ -1989,8 +1989,9 @@ at the top of this document.
   (the step at which the drop guard's two bounds meet), each one's surface
   read from 1y over the last (terrain, vmap and game-object floors, or the
   water over them), each step a walkable slope with nothing at body height in
-  the way and nothing rising past that 1y — terrain by its own height, a
-  model or game-object surface (a ramp, an arched deck) by the level line at
+  the way and nothing rising past that 1y — terrain by its own height
+  (unless the last sample lies under the heightmap, in a hall or a cave it
+  roofs: "Arcs"), a model or game-object surface (a ramp, an arched deck) by the level line at
   the look's height from the last sample, which it would cross — with every
   sample, the one past the lip included, within 10y of the route's end (the
   start snap's own leg, the other way) and never past the request, to the
