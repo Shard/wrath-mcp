@@ -17,7 +17,8 @@
  * The edges the latch logic exists for are each a test here: a release needs
  * the ghost bit to rise (it is still set for an event or two after the
  * resurrect's clear marker), a resurrect is only read against a window an
- * earlier event opened, a stale `playerFlags` of 0 through a whole death is
+ * earlier event opened, a clear marker that arrives while health still reads
+ * zero (a corpse raised where it lies) waits for health to close the window, a stale `playerFlags` of 0 through a whole death is
  * the ordinary case and not a resurrect, a corpse reported at a dungeon's
  * entrance is not the death site; the first flight reading seeds silently,
  * a flag turning on with no accepted reply behind it is not a takeoff, and a
@@ -211,6 +212,56 @@ describe("death watcher", () => {
     r.selfFields({ health: 0 });
     r.reclaimDelay(30000);
     expect(kinds(r.deaths())).toEqual(["death"]);
+  });
+
+  test("a corpse raised where it lies is one death and one resurrect: the clear marker comes before health does", () => {
+    // `ResurrectPlayer` sends the clear marker straight away, then the
+    // unroot and the zone update, and health back only rides the next values
+    // block. Closing the window on the marker read the zero still cached, on
+    // the very next event, as a second death with no corpse to place it.
+    const r = alive();
+    r.selfFields({ health: 0 });
+    r.releaseLoc(-1, 0, 0, 0);
+    expect(r.death.window).toEqual({ dead: true, released: false });
+    r.reclaimDelay(0);
+    r.selfFields({ health: 93 });
+    const signals = r.deaths();
+    expect(kinds(signals)).toEqual(["death", "resurrect"]);
+    // The resurrect is the health block's: the last event fed.
+    expect(signals[1]!.seq).toBe(signals[0]!.seq + 3);
+    expect(r.death.window).toEqual({ dead: false, released: false });
+    // Nothing is left latched: the next death is a death.
+    r.selfFields({ health: 0 });
+    expect(kinds(r.deaths())).toEqual(["death"]);
+  });
+
+  test("a clear marker while health still reads zero closes nothing, and the release after it is that death's", () => {
+    // The marker can come with the character still a corpse: health stays
+    // zero, and a release follows. One death, its release, its resurrect.
+    const r = alive();
+    r.selfFields({ health: 0 });
+    r.releaseLoc(-1, 0, 0, 0);
+    r.selfFields({ health: 0 });
+    r.releaseLoc(0, -6164, 336, 399);
+    r.selfFields({ playerFlags: PLAYER_FLAGS_GHOST, health: 1 });
+    r.releaseLoc(-1, 0, 0, 0);
+    r.selfFields({ playerFlags: 0, health: 132 });
+    expect(kinds(r.deaths())).toEqual(["death", "release", "resurrect"]);
+  });
+
+  test("a released ghost's resurrect is still the clear marker's, read on its one point of health", () => {
+    const r = alive();
+    r.selfFields({ health: 0 });
+    r.releaseLoc(0, -6164, 336, 399);
+    r.selfFields({ playerFlags: PLAYER_FLAGS_GHOST, health: 1 });
+    r.releaseLoc(-1, 0, 0, 0);
+    const signals = r.deaths();
+    expect(kinds(signals)).toEqual(["death", "release", "resurrect"]);
+    // Closed on the marker itself, before the block that brings health back.
+    expect(r.death.window).toEqual({ dead: false, released: false });
+    r.selfFields({ playerFlags: 0, health: 132 });
+    expect(r.deaths()).toEqual([]);
+    expect(signals[2]!.seq).toBe(signals[1]!.seq + 2);
   });
 
   test("staying dead across many events is one death, not one per event", () => {
