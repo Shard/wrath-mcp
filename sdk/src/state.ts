@@ -1650,6 +1650,7 @@ export function gameObjectTypeName(type: number): GameObjectTypeName {
  */
 export interface TransportState {
   readonly progressMs: number;
+  /** The animation's period; kept from the last report that carried one. */
   readonly periodMs: number | undefined;
   /** Undefined once the car has left the range: it would be stale. */
   readonly docked: boolean | undefined;
@@ -1661,8 +1662,9 @@ export interface TransportState {
   readonly inRange: boolean | undefined;
   /**
    * Every point this car has been observed dwelling at (`docked: true`),
-   * deduplicated within 5y: where it stops, as far as this session has seen
-   * it. A car accrues the platforms it docks at in range: the near one for a
+   * deduplicated within 5y in 3D (a lift's top and bottom share an x,y and
+   * are two stops): where it stops, as far as this session has seen it. A
+   * car accrues the platforms it docks at in range: the near one for a
    * character waiting there, both ends over a round trip aboard.
    */
   readonly docks: readonly Point3[];
@@ -4755,12 +4757,16 @@ export class StateCache {
         this.upsertNearby(d.guid, event.seq, (obj) => {
           if (obj.entry === undefined) obj.entry = { value: d.entry, seq: event.seq, ts: event.ts };
           obj.position = { value: toUnitPosition(d.pos), seq: event.seq, ts: event.ts };
+          // Stops are told apart in 3D: a lift's top and bottom share an x,y.
           const docks = [...(obj.transport?.value.docks ?? [])];
-          if (d.docked === true && !docks.some((k) => Math.hypot(k.x - d.pos.x, k.y - d.pos.y) < 5)) {
+          if (d.docked === true && !docks.some((k) => Math.hypot(k.x - d.pos.x, k.y - d.pos.y, k.z - d.pos.z) < 5)) {
             docks.push({ x: d.pos.x, y: d.pos.y, z: d.pos.z });
           }
+          // The period is the car's and never goes stale; the leave-range
+          // report carries none, so the last one stands.
+          const periodMs = d.periodMs ?? obj.transport?.value.periodMs;
           obj.transport = {
-            value: { progressMs: d.progressMs, periodMs: d.periodMs, docked: d.docked, inRange: d.inRange !== false, docks },
+            value: { progressMs: d.progressMs, periodMs, docked: d.docked, inRange: d.inRange !== false, docks },
             seq: event.seq,
             ts: event.ts,
           };

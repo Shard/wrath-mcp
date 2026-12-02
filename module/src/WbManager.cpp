@@ -8,6 +8,7 @@
 
 #include "WbManager.h"
 #include "WbBounds.h"
+#include "WbCar.h"
 #include "WbJson.h"
 #include "WbNav.h"
 #include "WbRoute.h"
@@ -7039,6 +7040,27 @@ namespace WrathBench
     // report with `inRange: false` and no `docked`, so the SDK's state does
     // not keep a car docked at a platform it has since left. World thread
     // only.
+    //
+    // The range is measured to the car, not to its position: to its model's
+    // world-space bounds, the geometry a client draws and FindTransportAt
+    // boards by, when the model is loaded (CarDist2d). A car's position is
+    // its model's anchor, which on a ship sits inside the hull but on a lift
+    // modelled as a doodad of its instance's WMO is the WMO's origin: The
+    // Mechanar's elevator is anchored at (0.5, -1.4), only its z animating,
+    // and its deck is near (254, 52), so a party standing on the deck was
+    // ~250y from the anchor, past the instance's 170y, and got one
+    // `inRange: false` report and never `docked` or `periodMs`.
+    static float CarDist2d(Player const* player, Transport const* t)
+    {
+        if (t->m_model)
+        {
+            G3D::AABox const& b = t->m_model->GetBounds();
+            return Car::Dist2dToBox(player->GetPositionX(), player->GetPositionY(),
+                b.low().x, b.low().y, b.high().x, b.high().y);
+        }
+        return player->GetExactDist2d(t);
+    }
+
     void Manager::TickTransports(int64_t nowMs)
     {
         std::vector<std::shared_ptr<BenchSession>> sessions;
@@ -7072,7 +7094,7 @@ namespace WrathBench
                     if (s->knownObjects.find(guid) == s->knownObjects.end())
                         continue; // never sent to this client: not observable
                 }
-                bool const near = t == aboard || player->GetExactDist2d(t) <= range;
+                bool const near = t == aboard || CarDist2d(player, t) <= range;
                 bool const wasNear = s->transportsInRange.count(guid) != 0;
                 if (!near && !wasNear)
                     continue;
