@@ -725,11 +725,14 @@ Wire protocol: unchanged, `1`. Every wire change below is an addition.
   carries mesh of its own, so moves to a creature at z 28.58 over a floor at
   28.59 were refused `path_incomplete` from a few yards short, about 30 in
   one boss room, while the mesh routed the z asked for. The ground is now
-  read as the core settles a path's points (`WorldObject::GetMapHeight`,
-  from the mover's collision height, at least 2y, over the z), and a unit
-  target whose route to the ground read is refused walks the route to the z
-  asked for when the mesh has one. A request without `guid` reads the
-  ground the same way after a `target_off_mesh`.
+  read with the lift the core's own height reads use
+  (`WorldObject::GetMapHeight`: the mover's collision height, at least 2y,
+  over the z), and a unit target whose route to the ground read is refused
+  walks the route to the z asked for when the mesh has one. A request
+  without `guid` reads the ground the same way after a `target_off_mesh`,
+  so a point in a hole of the mesh a hair under its floor now answers
+  `target_off_mesh` with `nearest` where it answered `path_incomplete` with
+  a `reachedPos` toward the terrain under the floor.
 
 - `module/PROTOCOL.md` said `SMSG_PARTYKILLLOG` reaches only the killer's
   subgroup in a raid. The core sends it to every member: `Unit::Kill` passes

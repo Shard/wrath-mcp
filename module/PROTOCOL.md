@@ -573,9 +573,9 @@ model geometry a client has too) before pathing, and falls back to the given z
 when the mesh has no route to that ground and has one to the z given (a ground
 reading is a hint, never a verdict over the request).
 Without `guid` the ground z is tried only after a `target_off_mesh`. The
-ground height is read as the core settles every point of a path
-(`WorldObject::GetMapHeight`): looking down from the mover's collision height
-(at least 2y) over the z given, so a unit whose z sits a hair under its floor
+ground height is read with the lift the core's own height reads use
+(`WorldObject::GetMapHeight`): looking down from the mover's collision height,
+at least 2y, over the z given, so a unit whose z sits a hair under its floor
 reads that floor, not the map's terrain heightmap under the dungeon (Drak'Tharon
 Keep's lies 100y under its rooms and carries mesh of its own). A z deeper under
 the ground than that (one read off a lower level, often the character's own)

@@ -4012,10 +4012,11 @@ namespace WrathBench
     // stands on). The ground height at x,y is terrain and model geometry a
     // client has too (Map::GetHeight over maps/vmaps/GO models), so the module
     // resolves it before pathing: first for a unit target, as a fallback after
-    // a `target_off_mesh` for any point. The ground is read as the core
-    // settles every point of a path (WorldObject::GetMapHeight, which
-    // NormalizePath's UpdateAllowedPositionZ uses): looking down from the
-    // mover's collision height (at least 2y) over the request. Map::GetHeight
+    // a `target_off_mesh` for any point. The ground is read with the lift the
+    // core's own height reads use (WorldObject::GetMapHeight): looking down
+    // from the mover's collision height, at least 2y (Z_OFFSET_FIND_HEIGHT,
+    // from which NormalizePath settles a player's path points), over the
+    // request. Map::GetHeight
     // looks down from exactly the z it is given, and a z a hair under its
     // floor misses the floor; the 50y search then finds nothing in a
     // dungeon's WMO and the answer is the map's terrain heightmap, which in
