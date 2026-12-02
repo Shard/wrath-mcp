@@ -49,10 +49,12 @@ export interface TraceState {
   zone: number | null;
   area: number | null;
   /**
-   * The character's own target. `entry` and `hpPct` for a creature; a player
-   * target is its kind and nothing else (`gate.ts`).
+   * The character's own target. `entry`, `hpPct` and `at` for a creature; a
+   * player target is its kind and nothing else (`gate.ts`). `at` is where the
+   * creature is, `[x, y]` in whole yards on the character's map, restated only
+   * once it has moved `TARGET_AT_STEP` yards from the last one written.
    */
-  target: null | { kind: TraceTargetKind; entry?: number; hpPct?: number };
+  target: null | { kind: TraceTargetKind; entry?: number; hpPct?: number; at?: [number, number] };
   /** The cast in progress: `endsAt` is epoch ms. Null when not casting. */
   cast: null | { spellId: number; endsAt: number };
 }

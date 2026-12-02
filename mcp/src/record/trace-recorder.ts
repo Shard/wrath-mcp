@@ -163,7 +163,35 @@ function sameAuras(a: TraceState["auras"], b: TraceState["auras"]): boolean {
 
 function sameTarget(a: TraceState["target"], b: TraceState["target"]): boolean {
   if (a === null || b === null) return a === b;
-  return a.kind === b.kind && a.entry === b.entry && a.hpPct === b.hpPct;
+  return a.kind === b.kind && a.entry === b.entry && a.hpPct === b.hpPct && a.at?.[0] === b.at?.[0] && a.at?.[1] === b.at?.[1];
+}
+
+/**
+ * How far a creature target has to move before its `at` is written again, in
+ * yards. A target row is written on every change, and a boss shuffling under
+ * a tank would otherwise write one a second for nothing a map can show.
+ */
+export const TARGET_AT_STEP = 3;
+
+/**
+ * Where a unit in view is at `now`, `[x, y]` in whole yards: along its spline
+ * when that is its newest motion (a creature moves by `SMSG_MONSTER_MOVE`,
+ * and the cache's position stays at the spline's start until it ends), else
+ * its last position sample. Null for a unit the client has no position for.
+ */
+export function unitAt(obj: { position?: Observed<{ x: number; y: number }> | undefined; motion?: Observed<{ position: { x: number; y: number }; destination: { x: number; y: number } | undefined; durationMs: number | undefined; stopped: boolean }> | undefined } | undefined, now: number): [number, number] | null {
+  if (obj === undefined) return null;
+  const pos = obj.position;
+  const mot = obj.motion;
+  if (mot !== undefined && (pos === undefined || mot.ts >= pos.ts)) {
+    const v = mot.value;
+    const d = v.destination;
+    if (v.stopped || d === undefined) return [Math.round(v.position.x), Math.round(v.position.y)];
+    const f = typeof v.durationMs !== "number" || v.durationMs <= 0 ? 1 : Math.min(1, Math.max(0, (now - mot.ts) / v.durationMs));
+    return [Math.round(v.position.x + (d.x - v.position.x) * f), Math.round(v.position.y + (d.y - v.position.y) * f)];
+  }
+  if (pos === undefined) return null;
+  return [Math.round(pos.value.x), Math.round(pos.value.y)];
 }
 
 function sameCast(a: TraceState["cast"], b: TraceState["cast"]): boolean {
@@ -196,6 +224,8 @@ export class TraceRecorder {
   /** The own spline last launched, for the 'flight' row. */
   private spline: HeldSpline | undefined;
   /** The cast in progress, from the events (the cache keeps none). */
+  /** The creature target's `at` as last read, and whose it is: held until the target moves `TARGET_AT_STEP` from it. */
+  private targetAt: { guid: string; at: [number, number] } | null = null;
   private cast: TraceState["cast"] = null;
   private castTs = 0;
   /** `taxiFlight` as the last poll read it, to see its rising edge. */
@@ -532,6 +562,13 @@ export class TraceRecorder {
       }
       const hp = kind === "player" ? undefined : obj?.health?.value;
       if (hp !== undefined && hp.max > 0) target.hpPct = Math.round((100 * hp.current) / hp.max);
+      // Where a creature target is, as the client's own unit cache places it; never a player's.
+      const at = kind === "creature" ? unitAt(obj, this.now()) : null;
+      if (at !== null) {
+        const held = this.targetAt;
+        if (held === null || held.guid !== guid || Math.hypot(at[0] - held.at[0], at[1] - held.at[1]) >= TARGET_AT_STEP) this.targetAt = { guid, at };
+        target.at = this.targetAt!.at;
+      }
       state.target = target;
       ts.target = Math.max(targetGuid.ts, obj?.health?.ts ?? 0);
     }

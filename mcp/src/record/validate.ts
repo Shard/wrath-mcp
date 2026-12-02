@@ -107,7 +107,7 @@ const traceStateShape = {
     .union([
       // A player target is its kind and nothing else.
       z.strictObject({ kind: z.literal("player") }),
-      z.strictObject({ kind: z.enum(["creature", "object", "other"]), entry: num.optional(), hpPct: num.optional() }),
+      z.strictObject({ kind: z.enum(["creature", "object", "other"]), entry: num.optional(), hpPct: num.optional(), at: z.tuple([num, num]).optional() }),
     ])
     .nullable(),
   cast: z.strictObject({ spellId: num, endsAt: num }).nullable(),

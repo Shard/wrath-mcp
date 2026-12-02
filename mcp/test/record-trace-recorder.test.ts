@@ -319,12 +319,21 @@ describe("trace recorder: state", () => {
     r.selfFields({ targetGuid: CREATURE_GUID }, 61_500);
     r.rec.poll();
     const [row] = r.rows();
-    expect(row).toEqual({ ts: 61_500, kind: "state", data: { target: { kind: "creature", entry: 299, hpPct: 100 } } });
+    expect(row).toEqual({ ts: 61_500, kind: "state", data: { target: { kind: "creature", entry: 299, hpPct: 100, at: [110, 200] } } });
     expect(JSON.stringify(row)).not.toContain(CREATURE_GUID);
     // The target took a hit: the percent moves, nothing else does.
     r.feed("SMSG_UPDATE_OBJECT", 0xa9, { blocks: 1, objects: [{ update: "values", guid: CREATURE_GUID, fields: { health: 30 } }] }, 62_000);
     r.rec.poll();
-    expect(r.rows()).toEqual([{ ts: 62_000, kind: "state", data: { target: { kind: "creature", entry: 299, hpPct: 25 } } }]);
+    expect(r.rows()).toEqual([{ ts: 62_000, kind: "state", data: { target: { kind: "creature", entry: 299, hpPct: 25, at: [110, 200] } } }]);
+    // The creature shuffles a yard: nothing is written. Three yards from the last `at`: its place again.
+    const moved = (x: number, at: number): void =>
+      r.feed("SMSG_UPDATE_OBJECT", 0xa9, { blocks: 1, objects: [{ update: "create", guid: CREATURE_GUID, objectType: "unit", pos: { x, y: 200, z: 30, o: 0 }, fields: { entry: 299, health: 30, maxHealth: 120, level: 4, unitFlags: 0 } }] }, at);
+    moved(111, 62_100);
+    r.rec.poll();
+    expect(r.rows()).toEqual([]);
+    moved(113, 62_200);
+    r.rec.poll();
+    expect(r.rows().map((x) => x.data)).toEqual([{ target: { kind: "creature", entry: 299, hpPct: 25, at: [113, 200] } }]);
     // A player target in view, its health known: still its kind and nothing else.
     r.feed(
       "SMSG_UPDATE_OBJECT",
