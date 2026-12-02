@@ -128,7 +128,13 @@ export class DeathWatcher {
     const wasReleased = this.released;
     const wasGhost = this.ghostSeen;
     const releasedTo = typeof releaseLoc?.map === "number" && releaseLoc.map >= 0;
-    const cleared = typeof releaseLoc?.map === "number" && releaseLoc.map < 0;
+    // The clear marker is a resurrect only while health does not read zero. A
+    // released ghost carries one point, so the graveyard's resurrect closes on
+    // it; a corpse raised where it lies still reads zero, because the server
+    // sends the marker (`ResurrectPlayer`) before the block that brings health
+    // back, and closing on it would read that stale zero, on the next event, as
+    // a second death. That resurrect closes on the health block instead.
+    const cleared = typeof releaseLoc?.map === "number" && releaseLoc.map < 0 && health !== 0;
 
     // The death: own health observed at zero, from a reading that was not.
     if (health === 0 && !this.dead) {
@@ -160,8 +166,8 @@ export class DeathWatcher {
     // next death's first `ghost === false` read as a resurrect.
     if (ghost === true && (this.dead || this.released)) this.ghostSeen = true;
 
-    // The resurrect: the clear marker, health back above the single point a
-    // released ghost carries, or the ghost flag turning off again. Read
+    // The resurrect: the clear marker (read above), health back above the
+    // single point a released ghost carries, or the ghost flag turning off again. Read
     // against the window as it stood before this event, so the event that
     // opened the window cannot also close it.
     const alive = cleared || (typeof health === "number" && health > 1) || (ghost === false && wasGhost);
