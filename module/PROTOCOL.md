@@ -569,10 +569,17 @@ planning hint, never a lookup — the move still goes to `x,y`. A unit's z comes
 from its own movement packets and a patrolling or sloped NPC's can sit outside
 the mesh's poly-search box while the ground under it is walkable, so with
 `guid` the module resolves z to the ground height at `x,y` (terrain, vmap and
-model geometry a client has too) before pathing, and falls back to the given z.
+model geometry a client has too) before pathing, and falls back to the given z
+when the mesh has no route to that ground and has one to the z given (a ground
+reading is a hint, never a verdict over the request).
 Without `guid` the ground z is tried only after a `target_off_mesh`. The
-ground height looks down from the z given, so a z under the ground (one read
-off a lower level, often the character's own) finds none; after both, the
+ground height is read as the core settles every point of a path
+(`WorldObject::GetMapHeight`): looking down from the mover's collision height
+(at least 2y) over the z given, so a unit whose z sits a hair under its floor
+reads that floor, not the map's terrain heightmap under the dungeon (Drak'Tharon
+Keep's lies 100y under its rooms and carries mesh of its own). A z deeper under
+the ground than that (one read off a lower level, often the character's own)
+finds none; after both, the
 module tries the walkable level of the mesh directly over `x,y`, when it is
 the only one in the column within ±50y (levels within 2y of each other are
 one floor; an island the character cannot reach is not a level) and the
