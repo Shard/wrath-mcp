@@ -1665,7 +1665,10 @@ export interface TransportState {
    * deduplicated within 5y in 3D (a lift's top and bottom share an x,y and
    * are two stops): where it stops, as far as this session has seen it. A
    * car accrues the platforms it docks at in range: the near one for a
-   * character waiting there, both ends over a round trip aboard.
+   * character waiting there, both ends over a round trip aboard. A dock is
+   * the car's `pos` while it dwells, its model's anchor: on a ship or tram
+   * that is at the platform, but a lift anchored at its instance's origin
+   * (The Mechanar's) records its stops there, far from its deck.
    */
   readonly docks: readonly Point3[];
 }

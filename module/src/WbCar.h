@@ -9,7 +9,8 @@
 // How far a character is from a transport's car (PROTOCOL.md,
 // `WB_TRANSPORT_PROGRESS`), as arithmetic with no core type in it, so it can
 // be compiled and run without an AzerothCore tree (module/test/car.cpp). The
-// module reads the car's model bounds and hands the numbers in.
+// module reads the box the core keeps around the car's model and hands the
+// numbers in.
 
 #ifndef MOD_WRATHBENCH_WBCAR_H
 #define MOD_WRATHBENCH_WBCAR_H

@@ -7041,9 +7041,10 @@ namespace WrathBench
     // not keep a car docked at a platform it has since left. World thread
     // only.
     //
-    // The range is measured to the car, not to its position: to its model's
-    // world-space bounds, the geometry a client draws and FindTransportAt
-    // boards by, when the model is loaded (CarDist2d). A car's position is
+    // The range is measured to the car, not to its position: to the box the
+    // core keeps around its model (axis-aligned around the model turned by
+    // its facing, so larger than the model on a turned car), the box
+    // FindTransportAt boards by, when the model is loaded (CarDist2d). A car's position is
     // its model's anchor, which on a ship sits inside the hull but on a lift
     // modelled as a doodad of its instance's WMO is the WMO's origin: The
     // Mechanar's elevator is anchored at (0.5, -1.4), only its z animating,
