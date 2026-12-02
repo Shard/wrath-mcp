@@ -1363,7 +1363,7 @@ const MOVE_REACH_YARDS = 250;
  * which one it had; the cause is now the module's word and the hint is only the
  * recovery that follows from it.
  */
-export const MOVE_HINTS: Readonly<Record<string, (point: MovePoint, data: MoveResultData) => string>> = {
+export const MOVE_HINTS: Readonly<Record<string, (point: MovePoint, data: MoveResultData, unit?: string) => string>> = {
   too_far: (p, d) => {
     // The module's reach is 250y across and, on a flown leg (the only one
     // that goes to the z asked for), 250y up or down. A refusal for a point
@@ -1420,15 +1420,17 @@ export const MOVE_HINTS: Readonly<Record<string, (point: MovePoint, data: MoveRe
     `stop(), stand still a few seconds, then useItem() the Hearthstone from state.bag() — it is a spell ` +
     `cast, ignores pathing, and returns you to your bound inn; retry it if the cast fails with ` +
     `SPELL_FAILED_MOVING.`,
-  path_incomplete: (p, d) =>
+  path_incomplete: (p, d, unit) =>
     d.flight === true
       ? `the straight flight line to (${fmtXY(p)}, z ${p.z.toFixed(1)}) runs into terrain or a building` +
         (d.reachedPos ? `; it is clear as far as reachedPos (${fmtXY(d.reachedPos)}, z ${d.reachedPos.z.toFixed(1)})` : "") +
         `. Fly higher (a point well above the ground between) or around it, in a leg or two.`
-      : `the walkable mesh has no continuous route to (${fmtXY(p)})` +
-        (d.reachedPos ? `; it ends at reachedPos (${fmtXY(d.reachedPos)}, z ${d.reachedPos.z.toFixed(1)})${heightGap(d.reachedPos.z - p.z)}` : "") +
-        `. The module already tried one subdivision. Route around (a road, a ramp, a door) or approach from ` +
-        `another side.`,
+      : unit === undefined
+        ? `the walkable mesh has no continuous route to (${fmtXY(p)})` +
+          (d.reachedPos ? `; it ends at reachedPos (${fmtXY(d.reachedPos)}, z ${d.reachedPos.z.toFixed(1)})${heightGap(d.reachedPos.z - p.z)}` : "") +
+          `. The module already tried one subdivision. Route around (a road, a ramp, a door) or approach from ` +
+          `another side.`
+        : unitRouteHint(p, d, unit),
   drop: (p, d) => {
     const edge = d.reachedPos ?? d.pos;
     if (d.dz !== undefined && d.dz > 0) return climbHint(d.dz, edge);
@@ -1468,6 +1470,29 @@ export const MOVE_HINTS: Readonly<Record<string, (point: MovePoint, data: MoveRe
     `stop() ended this move, called from within this run: by your own code, after another moveTo was refused, ` +
     `or at a snippet's time limit.`,
 };
+
+/**
+ * `path_incomplete` for a move to a unit (a guid, a unit, or a name): the
+ * point is where the unit stood when the move was asked, and the route's end
+ * is said as yards across from it rather than as a road to find. A party
+ * chasing adds round a boss room met ~30 of these, each a refusal at
+ * planning with the route's end 1-4y from the add, and read "route around (a
+ * road, a ramp, a door)" for an open floor. A refusal carries no route
+ * (`pathLength`) and moved nothing, and says so.
+ */
+function unitRouteHint(p: MovePoint, d: MoveResultData, unit: string): string {
+  const end = d.reachedPos;
+  const across =
+    end === undefined
+      ? ""
+      : `; it ends at reachedPos (${fmtXY(end)}, z ${end.z.toFixed(1)})${heightGap(end.z - p.z)}, ` +
+        `${distance2d(end, p).toFixed(1)}y across from that point`;
+  const unmoved = d.pathLength === undefined ? " The move was refused before a step, so you have not moved." : "";
+  return (
+    `the walkable mesh has no continuous route to (${fmtXY(p)}), where ${unit} stood when the move was asked${across}.` +
+    `${unmoved} The module already tried one subdivision. A unit's position is read again on each call.`
+  );
+}
 
 /** The move verdicts that took the character where a move ended it: an arrival, a portal, a teleport. */
 const MOVE_SUCCEEDED: ReadonlySet<string> = new Set(["arrived", "transferred", "teleported"]);
@@ -3047,8 +3072,17 @@ function useItemCastFailedHint(
       `state.cooldowns() can be empty while it runs`
     );
   }
-  return `${label} was not used: the server refused its spell ${spellId} before the cast began (${reason ?? `code ${result}`})`;
+  // An item whose spell acts on another item (a weapon poison, an oil)
+  // used with no item to act on: the core's answer is item_not_found
+  // (`Spell::CheckItems`), which read as the used item itself missing.
+  const needs = reason === "item_not_found" ? `: ${USE_ITEM_NEEDS_TARGET_ITEM}` : "";
+  return `${label} was not used: the server refused its spell ${spellId} before the cast began (${reason ?? `code ${result}`}${needs})`;
 }
+
+/** What `item_not_found` means for a `useItem` that named no item to act on. */
+const USE_ITEM_NEEDS_TARGET_ITEM =
+  "its spell needs an item to act on; pass it as options.targetItem (a name, a guid, or { bag, slot }; worn slots are bag 255, " +
+  "the main hand slot 15, the off hand 16)";
 
 /** A `castSpell` waiting for the server's first word on it (`WrathClient.castVerdict`). */
 interface PendingCast {
@@ -3130,9 +3164,13 @@ const CAST_FAILURE_MEANING: Readonly<Record<string, string>> = {
   interrupted_target_gone: "its target is no longer in view, and the server ends a cast whose target is gone",
   not_ready: "its cooldown, or the global cooldown, is still running",
   spell_in_progress: "another cast was still in progress",
+  // A target observed dead, absent, or flagged out of reach is told apart
+  // first (`badTargetsCause`), so this is what is left: a Resurrection on a
+  // living party member read "commonly it is dead" here.
   bad_targets:
-    "this spell cannot take that target: commonly it is dead, it is a friend and the spell hits only enemies " +
-    "(or an enemy, and the spell is a friendly one), or there is none and the spell needs one",
+    "this spell cannot take that target: it is a friend and the spell hits only enemies " +
+    "(or an enemy, and the spell is a friendly one), it is alive and the spell wants a dead one " +
+    "(or dead, and the spell wants a living one), or there is none and the spell needs one",
   no_target: "you gave no target and have none selected, and this spell needs one; pass one",
   bad_implicit_targets: "it has no valid target; pass one",
   targets_dead: "the target is dead",
@@ -3154,8 +3192,11 @@ const CAST_FAILURE_MEANING: Readonly<Record<string, string>> = {
   // What the client's own error line says for the rest the runs hit, or
   // could: the 2026-10-21 party read "the server refused it" for 132
   // Revenges that wanted a dodge, block or parry first. The stance a spell
-  // needs is its Spell.dbc Stances mask, which nothing serves, so
-  // only_shapeshift says no more than that the form is wrong.
+  // needs is its Spell.dbc Stances mask, which the module serves on a
+  // spellbook row (module/PROTOCOL.md) but state.spells() does not keep, so
+  // only_shapeshift says no more than that the form is wrong, and both it
+  // and not_shapeshift name the form you are in when it is observed
+  // (`formMeaning`).
   // caster_aurastate is the core's one answer for four checks
   // (`Spell::CheckCast`: an aura state or an aura the caster must have, and
   // one of each it must not), and which of them a spell makes is Spell.dbc
@@ -3234,7 +3275,9 @@ function castFailedHint(
   said?: string,
 ): string {
   cause = aimedCause(cast, cause);
-  if (cause === "bad_targets") cause = badTargetsCause(state, cast);
+  let told: string | undefined;
+  if (cause === "bad_targets") ({ cause, said: told } = badTargetsCause(state, cast));
+  else if (cause === "not_shapeshift" || cause === "only_shapeshift") told = formMeaning(state, cause);
   const spell = state.spell(cast.spellId)?.name;
   const label = spell === undefined ? `spell ${cast.spellId}` : `${spell} (${cast.spellId})`;
   let on = "";
@@ -3250,6 +3293,7 @@ function castFailedHint(
   // read not_ready as a cooldown.
   const meaning =
     said ??
+    told ??
     (casting !== undefined && cause === "not_ready"
       ? `you are still casting ${casting}; ${CAST_FAILURE_MEANING.not_ready}`
       : CAST_FAILURE_MEANING[cause]);
@@ -3393,17 +3437,59 @@ function sameInstantHit(state: StateCache, recent: readonly StreamEvent[], failu
 
 /**
  * Which `bad_targets` case the cache can tell apart: a target observed dead
- * (a body, or a player's ghost), or no target at all. The spell's own side
- * (friendly or hostile only) is Spell.dbc knowledge nothing serves, so any
- * other case keeps the list of common ones.
+ * (a body, or a player's ghost), no target at all, or a target whose unit
+ * flags the server reads as out of reach of any spell of ours
+ * (`TARGET_OUT_OF_REACH_FLAGS`), named by the flags it carries. The spell's
+ * own side (friendly or hostile only) is Spell.dbc knowledge nothing serves,
+ * so any other case keeps the list of common ones.
  */
-function badTargetsCause(state: StateCache, cast: PendingCast): string {
+function badTargetsCause(state: StateCache, cast: PendingCast): { cause: string; said?: string } {
   const guid = cast.targetGuid === undefined ? state.self.targetGuid?.value : guidKey(cast.targetGuid);
-  if (guid === undefined || guid === "0") return "no_target";
+  if (guid === undefined || guid === "0") return { cause: "no_target" };
   const unit = state.nearby.get(guid);
   const health = unit?.fields.get("health")?.value;
   const ghost = ((unit?.fields.get("playerFlags")?.value ?? 0) & PLAYER_FLAGS_GHOST) !== 0;
-  return health === 0 || ghost ? "targets_dead" : "bad_targets";
+  if (health === 0 || ghost) return { cause: "targets_dead" };
+  const flags = unit?.fields.get("unitFlags")?.value ?? 0;
+  const marked = TARGET_OUT_OF_REACH_FLAGS.filter(([bit]) => (flags & bit) !== 0).map(([, words]) => words);
+  if (marked.length > 0) {
+    return {
+      cause: "bad_targets",
+      said: `the target is marked ${marked.join(" and ")} right now (its unit flags), and the server refuses spells on it while it is`,
+    };
+  }
+  return { cause: "bad_targets" };
+}
+
+/**
+ * The `unitFlags` bits (`UnitDefines.h`) that put a unit out of reach of a
+ * player's spells either way, harmful (`Unit::_IsValidAttackTarget`) and
+ * helpful (`_IsValidAssistTarget`) alike, with the words a hint names each
+ * by. A boss's script sets the first two while it channels out of the fight;
+ * a client reads them off the same update field.
+ */
+const TARGET_OUT_OF_REACH_FLAGS: readonly (readonly [number, string])[] = [
+  [0x0000_0002, "not attackable"], // UNIT_FLAG_NON_ATTACKABLE
+  [0x0200_0000, "not selectable"], // UNIT_FLAG_NOT_SELECTABLE
+  [0x0000_0100, "immune to players"], // UNIT_FLAG_IMMUNE_TO_PC
+];
+
+/**
+ * A stance or form refusal said with the form the character is in, when one
+ * is observed (`state.self.shapeshiftForm`, not 0). `not_shapeshift` is the
+ * core's "you are in shapeshift form" (`SpellInfo::CheckShapeshift`): the
+ * spell cannot be cast in the form you are in. A form a fight forces on the
+ * party (a dungeon boss's) left four characters casting their own spells
+ * into that refusal ~35 times while the form's spells sat in their books.
+ */
+function formMeaning(state: StateCache, cause: "not_shapeshift" | "only_shapeshift"): string | undefined {
+  const form = state.self.shapeshiftForm?.value;
+  if (form === undefined || form.id === 0) return undefined;
+  const yours = `you are in ${form.name ?? "a form"} (form ${form.id}, state.self.shapeshiftForm)`;
+  const own = "a form can bring spells of its own into state.spells()";
+  return cause === "not_shapeshift"
+    ? `${yours}, and this spell cannot be cast in it; ${own}`
+    : `${CAST_FAILURE_MEANING.only_shapeshift}: ${yours}; ${own}`;
 }
 
 /** The quest an item's tooltip says it starts, when the tooltip has been observed and says so. */
@@ -5620,7 +5706,7 @@ export class WrathClient {
     });
     return this.postMoveTo(resolved.point, resolved.guid, options.force === true, options.fly === true)
       .then(async ({ ack, etaMs }): Promise<MoveToAsyncResponse> => {
-        this.watchAsyncMove(ack.moveId, resolved.point, epoch, origin);
+        this.watchAsyncMove(ack.moveId, resolved.point, epoch, origin, resolved.guid);
         // The ack and the event travel on different sockets, so the refusal
         // can also land just after the ack. An ack with no route length is
         // a move the module did not dispatch (PROTOCOL.md: a refusal at
@@ -5640,7 +5726,7 @@ export class WrathClient {
         }
         if (verdict !== undefined && !ASYNC_MOVE_UNREPORTED.has(status_(verdict))) {
           const status = status_(verdict);
-          const hint = this.asyncMoveRecipe(status, resolved.point, verdict);
+          const hint = this.asyncMoveRecipe(status, resolved.point, verdict, resolved.guid);
           const r = verdict.reachedPos;
           return {
             ok: false,
@@ -5675,7 +5761,7 @@ export class WrathClient {
    * land before the ack); unwatched after the verdict or `moveTo`'s own
    * default wait.
    */
-  private watchAsyncMove(moveId: number, point: MovePoint, epoch: number, origin: number | undefined): void {
+  private watchAsyncMove(moveId: number, point: MovePoint, epoch: number, origin: number | undefined, unitGuid?: string): void {
     this.events
       .waitFor(
         (e) => isEvent(e, "WB_MOVE_RESULT") && !isDecodeError(e.data) && (e.data as MoveResultData).moveId === moveId,
@@ -5686,14 +5772,14 @@ export class WrathClient {
         const status = status_(data);
         if (ASYNC_MOVE_UNREPORTED.has(status)) return;
         const cls = this.movedDied(status) ? BY_DEATH : undefined;
-        this.tallyActionHint(origin, "moveToAsync", status, this.asyncMoveRecipe(status, point, data), point, cls);
+        this.tallyActionHint(origin, "moveToAsync", status, this.asyncMoveRecipe(status, point, data, unitGuid), point, cls);
       })
       .catch(() => {});
   }
 
   /** `moveRecipe` for a `moveToAsync` verdict: a ghost's fall also says a ghost takes no fall damage. */
-  private asyncMoveRecipe(status: string, point: MovePoint, data: MoveResultData): string | undefined {
-    const recipe = this.moveRecipe(status, point, data);
+  private asyncMoveRecipe(status: string, point: MovePoint, data: MoveResultData, unitGuid?: string): string | undefined {
+    const recipe = this.moveRecipe(status, point, data, undefined, unitGuid);
     // Only a fall: a climb (dz > 0) and a step underground (surfaceZ)
     // are refused forced or not, so fall damage says nothing about them.
     const fall = data.dz !== undefined && data.dz < 0 && data.surfaceZ === undefined;
@@ -5709,12 +5795,12 @@ export class WrathClient {
    * character dead (the server's health-0 update precedes the result in the
    * same tick) says so instead of listing the possible causes.
    */
-  private moveRecipe(status: string, point: MovePoint, data: MoveResultData, judged?: DropJudgement): string | undefined {
+  private moveRecipe(status: string, point: MovePoint, data: MoveResultData, judged?: DropJudgement, unitGuid?: string): string | undefined {
     if (this.movedDied(status)) return MOVE_DIED_HINT;
     const recipe =
       (status === "target_off_mesh" ? transportDockHint(this.state, point) : undefined) ??
       (status === "drop" && judged !== undefined ? dropRefusalHint(point, data, judged) : undefined) ??
-      MOVE_HINTS[status]?.(point, data);
+      MOVE_HINTS[status]?.(point, data, unitGuid === undefined ? undefined : this.moveUnitLabel(unitGuid));
     // A ground refusal for a character that can fly: the flight is the
     // caller's to ask for, never taken on its own (operator decision).
     const noGround = GROUND_REFUSALS.has(status) && !(status === "drop" && (data.dz === undefined || data.dz < 0));
@@ -5729,6 +5815,11 @@ export class WrathClient {
     // has, so the harness block's cut takes it first.
     const stranded = status === "path_incomplete" || (status === "drop" && data.dz !== undefined && data.dz > 0);
     return `${recipe}${fly}${stranded && this.opensUnstuckStretch(data.moveId) ? ` ${UNSTUCK_POINTER}` : ""}`;
+  }
+
+  /** A move's unit as a hint names it: its name when observed, else its guid. */
+  private moveUnitLabel(guid: string): string {
+    return this.state.nearby.get(guid)?.name?.value ?? this.state.nameOf(guid) ?? `guid ${guid}`;
   }
 
   /**
@@ -9242,7 +9333,7 @@ export class WrathClient {
       // than the ten dead minutes the leftover flag cost.
       await this.stop().catch(() => {});
     }
-    const recipe = this.moveRecipe(status, point, data, dropJudgement);
+    const recipe = this.moveRecipe(status, point, data, dropJudgement, resolved.guid);
     // Recorded before the call-specific notes are folded in: the recipe is what
     // the model needs and what dedupes; the notes are per-call (see ActionHint).
     // Not the steering (`MOVE_STEERED`): the result alone says it.
@@ -11742,6 +11833,7 @@ export const CLIENT_PLUMBING: ReadonlySet<string> = new Set([
   "postMoveTo",
   "watchAsyncMove",
   "moveRecipe",
+  "moveUnitLabel",
   "opensUnstuckStretch",
   "asyncMoveRecipe",
   "isCorpse",

@@ -252,8 +252,9 @@ describe("castSpell bad_targets: the case the cache can tell, else the common on
     expect(await refuse(2061, "963")).toBe("Swift Mend (2061) on 963: the target is dead");
     expect(await refuse(7322)).toBe("Frost Lance (7322): you gave no target and have none selected, and this spell needs one; pass one");
     expect(await refuse(7322, "964")).toBe(
-      "Frost Lance (7322) on 964: this spell cannot take that target: commonly it is dead, it is a friend and the spell hits only enemies " +
-        "(or an enemy, and the spell is a friendly one), or there is none and the spell needs one",
+      "Frost Lance (7322) on 964: this spell cannot take that target: it is a friend and the spell hits only enemies " +
+        "(or an enemy, and the spell is a friendly one), it is alive and the spell wants a dead one " +
+        "(or dead, and the spell wants a living one), or there is none and the spell needs one",
     );
     client.close();
     await stub.stop();
