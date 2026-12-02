@@ -16,6 +16,7 @@ import {
   attackStopped,
   BACKPACK_SLOT,
   BAG_GUID,
+  BAG_SLOT,
   BAGGED_GUID,
   chatEcho,
   corpseQuery,
@@ -5555,6 +5556,55 @@ describe("client: the softened inputs and the harness hints they refuse with (20
     expect(() => client.useItem("Thunderfury")).toThrow(/nothing in state\.bag\(\) is named/);
     // A numeric bag still needs its slot, and says so instead of guessing one.
     expect(await client.equipItem(255)).toMatchObject({ ok: false, status: "no_item" });
+    client.close();
+    await stub.stop();
+  });
+
+  test("several stacks of one item are one referent to useItem and equipItem; different items, and destroyItem, still refuse (2026-12-02)", async () => {
+    // A second charm stack in the worn bag (bag 19 slot 2), and a different
+    // item at backpack slot 24 whose name also contains "Gritstone".
+    const OTHER_ENTRY = 55509;
+    const OTHER_LO = 4329;
+    const OTHER_GUID = ((BigInt(ITEM_GUID_HI) << 32n) | BigInt(OTHER_LO)).toString();
+    const reseq = (f: unknown, seq: number) => ({ ...(f as object), seq });
+    const twoStacks = [...loginSequence, selfCreate, inventorySlot, itemCreate, itemQuery, reseq(wornBagSlot, 40), reseq(wornBagCreate, 41), reseq(wornBagQuery, 42)];
+    const other = [
+      frame(43, "SMSG_UPDATE_OBJECT", { blocks: 1, objects: [{ update: "values", guid: SELF_GUID, fields: { invSlot24Lo: OTHER_LO, invSlot24Hi: ITEM_GUID_HI } }] }),
+      frame(44, "SMSG_UPDATE_OBJECT", { blocks: 1, objects: [{ update: "create", guid: OTHER_GUID, objectType: "item", fields: { entry: OTHER_ENTRY, stackCount: 1 } }] }),
+      frame(45, "SMSG_ITEM_QUERY_SINGLE_RESPONSE", { itemId: OTHER_ENTRY, found: true, name: "Gritstone Idol", quality: 1 }),
+    ];
+    const stub = startStub({ onConnect: () => frames([...twoStacks, ...other.map((f) => JSON.parse(f) as object)]) });
+    const client = await inWorld(stub);
+    await client.events.waitFor((e) => e.seq === 45, { timeout: 2000 });
+    const charms = client.state.bag().items.filter((i) => i.name === "Gritstone Charm");
+    expect(charms.map((i) => [i.bag, i.slot])).toEqual([[255, BACKPACK_SLOT], [BAG_SLOT, 2]]);
+
+    // Identical stacks: the first in state.bag() order acts, backpack first.
+    await client.useItem("Gritstone Charm", CREATURE_GUID);
+    expect(stub.actions.at(-1)).toMatchObject({ action: "use_item", bag: 255, slot: BACKPACK_SLOT, targetGuid: CREATURE_GUID });
+    const equip = client.equipItem("gritstone charm", { timeout: 500 });
+    const at = await untilAction(stub, "equip_item");
+    expect(stub.actions[at]).toMatchObject({ action: "equip_item", bag: 255, slot: BACKPACK_SLOT });
+    await equip;
+    client.drainActionHints();
+    // A fuzzy match that lands on identical stacks still says what it matched.
+    const fuzzy = await client.useItem("Gritstone Charn");
+    expect(stub.actions.at(-1)).toMatchObject({ action: "use_item", bag: 255, slot: BACKPACK_SLOT });
+    expect(fuzzy).toMatchObject({ resolved: { input: "Gritstone Charn", name: "Gritstone Charm" } });
+
+    // Bag and slot stay the specific form.
+    await client.useItem(BAG_SLOT, 2);
+    expect(stub.actions.at(-1)).toMatchObject({ action: "use_item", bag: BAG_SLOT, slot: 2 });
+
+    // Two different items still refuse, and name what matched.
+    expect(() => client.useItem("gritstone")).toThrow(/matches 3 items in state\.bag\(\).*"Gritstone Charm" at bag 255 slot 23.*"Gritstone Idol" at bag 255 slot 24/);
+    const mixed = await client.equipItem("gritstone");
+    expect(mixed).toMatchObject({ ok: false, status: "no_item" });
+    if (!mixed.ok && mixed.status === "no_item") expect(mixed.hint).toContain("Gritstone Idol");
+    client.drainActionHints();
+
+    // Where the stack is the point, identical stacks still refuse.
+    expect(() => client.destroyItem("Gritstone Charm")).toThrow(/matches 2 items/);
     client.close();
     await stub.stop();
   });

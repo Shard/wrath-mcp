@@ -160,7 +160,7 @@ import {
   type WorldPosition,
 } from "./state";
 import type { z } from "zod";
-import { isFuzzy, resolveName, type ResolvedRef, type ResolveTier } from "./resolve";
+import { isFuzzy, normaliseName, resolveName, type ResolvedRef, type ResolveTier } from "./resolve";
 import { checkModuleProtocol } from "./version";
 
 /**
@@ -365,6 +365,31 @@ function resolveNamedTarget(state: StateCache, name: string, arg: string): NameH
   );
 }
 
+/** The fields of a bag or bank row that item resolution reads. */
+interface ItemSlotRow {
+  readonly bag: number;
+  readonly slot: number;
+  readonly itemId?: number | undefined;
+  readonly name?: string | undefined;
+  readonly stats?: readonly unknown[] | undefined;
+  readonly enchants?: readonly string[] | undefined;
+}
+
+/**
+ * Whether two rows are the same item as far as using or wearing it goes: one
+ * entry, and nothing the instance rolled or was given (a suffix's name and
+ * stats, an enchantment) tells them apart. An unqueried entry is never the same.
+ */
+function sameItemAs(a: ItemSlotRow, b: ItemSlotRow): boolean {
+  return (
+    a.itemId !== undefined &&
+    a.itemId === b.itemId &&
+    a.name === b.name &&
+    JSON.stringify(a.stats ?? []) === JSON.stringify(b.stats ?? []) &&
+    JSON.stringify(a.enchants ?? []) === JSON.stringify(b.enchants ?? [])
+  );
+}
+
 /**
  * Resolve which item an item-taking call means: the `bag`/`slot` pair
  * `state.bag()` / `state.bank()` list, or the item's name in place of `bag`
@@ -373,13 +398,23 @@ function resolveNamedTarget(state: StateCache, name: string, arg: string): NameH
  * number with no `slot` is refused the same way. The numeric pair is passed
  * through untouched, including one nothing has been observed at — the caller
  * that cares reports that itself.
+ *
+ * `sameItem: "first"` (useItem, equipItem) treats a name whose matches are all
+ * one item — the same entry, name, stats and enchantments, as several stacks
+ * of a potion are — as one referent, and acts on the first in `state.bag()`
+ * order (backpack, then worn bags by slot), where a client's `/use` by name
+ * finds it. Which of identical stacks is used or worn changes nothing
+ * (operator, 2026-12-02). The calls where the choice of stack is the point —
+ * how many are destroyed, mailed or moved, which letter is read — keep the
+ * default `"refuse"`.
  */
 function resolveItemSlot(
-  items: readonly { bag: number; slot: number; itemId?: number | undefined; name?: string | undefined }[],
+  items: readonly ItemSlotRow[],
   bagOrName: number | string,
   slot: number | undefined,
   method: string,
   where: string,
+  sameItem: "first" | "refuse" = "refuse",
 ): { bag: number; slot: number; resolved?: ResolvedRef } | { refusal: string } {
   if (typeof bagOrName === "number") {
     if (typeof slot !== "number" || !Number.isInteger(slot)) {
@@ -401,6 +436,15 @@ function resolveItemSlot(
   }
   if (hit.kind === "none") {
     return { refusal: `${method}: nothing in ${where} is named ${JSON.stringify(bagOrName)} — it holds [${show(named)}]` };
+  }
+  const first = hit.candidates[0]!;
+  if (sameItem === "first" && hit.candidates.every((i) => sameItemAs(first, i))) {
+    const name = first.name!;
+    return {
+      bag: first.bag,
+      slot: first.slot,
+      ...(normaliseName(name) === normaliseName(bagOrName) ? {} : { resolved: { input: bagOrName, name } }),
+    };
   }
   return {
     refusal: `${method}: ${JSON.stringify(bagOrName)} matches ${hit.candidates.length} items in ${where} ([${show(hit.candidates)}]) — pass the bag and slot of the one you mean`,
@@ -6623,7 +6667,7 @@ export class WrathClient {
       options = slot;
       slot = undefined;
     }
-    const where = resolveItemSlot(this.state.bag().items, bagOrName, slot, "equipItem(bagOrName, slot?)", "state.bag()");
+    const where = resolveItemSlot(this.state.bag().items, bagOrName, slot, "equipItem(bagOrName, slot?)", "state.bag()", "first");
     if ("refusal" in where) {
       this.noteActionHint("equipItem", "no_item", where.refusal);
       return { ok: false, status: "no_item", hint: where.refusal };
@@ -6734,7 +6778,8 @@ export class WrathClient {
    * `CMSG_USE_ITEM`; the module fills the item guid and its on-use spell.
    * The item is the `bag`/`slot` pair `state.bag()` lists, or its name in
    * place of `bag` (the shared `resolveName`) — a name that names nothing
-   * carried, or two things, throws with what is carried.
+   * carried, or two different items, throws with what is carried; several
+   * stacks of one item use the first in `state.bag()` order.
    *
    * A quest-start item with no on-use spell (a found letter, the Tome of
    * Divinity) is not a spell cast: the module right-clicks it the way a
@@ -6768,7 +6813,7 @@ export class WrathClient {
     if (glyphSlot !== undefined && !(Number.isInteger(glyphSlot) && glyphSlot >= 0 && glyphSlot < GLYPH_SLOTS)) {
       throw new TypeError(`useItem(..., { glyphSlot }): glyphSlot is a glyph slot 0-${GLYPH_SLOTS - 1} (got ${JSON.stringify(glyphSlot)})`);
     }
-    const found = resolveItemSlot(this.state.bag().items, bagOrName, slot as number | undefined, "useItem(bagOrName, slot?)", "state.bag()");
+    const found = resolveItemSlot(this.state.bag().items, bagOrName, slot as number | undefined, "useItem(bagOrName, slot?)", "state.bag()", "first");
     if ("refusal" in found) throw new TypeError(found.refusal);
     const aim = this.castAim(options, "useItem");
     if ("refusal" in aim) return aim.refusal;
