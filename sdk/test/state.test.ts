@@ -2575,6 +2575,27 @@ describe("game objects: names, goType and transports", () => {
     expect(c.units({ type: "gameObject" }).find((r) => r.guid === TRAM_GUID)!.docked).toBe(true);
   });
 
+  test("a lift's top and bottom stops are two docks: they share an x,y and differ in z", () => {
+    // A lift's car rises straight up its shaft, only z animating, so its two
+    // stops are 25y apart in height at one x,y (shaped like The Mechanar's
+    // elevator; the numbers are invented).
+    const c = StateCache.replay(
+      toEvents([
+        ...worldStream,
+        unitAt(TRAM_GUID, 60, { dx: 0, objectType: "gameObject", entry: TRAM_ENTRY }),
+        transportProgress(TRAM_GUID, TRAM_ENTRY, 62, { x: 0.5, y: -1.4, z: 0.2 }, true, 1000),
+        transportProgress(TRAM_GUID, TRAM_ENTRY, 63, { x: 0.5, y: -1.4, z: 12.0 }, false, 5000),
+        transportProgress(TRAM_GUID, TRAM_ENTRY, 64, { x: 0.5, y: -1.4, z: 25.6 }, true, 10_000),
+        transportProgress(TRAM_GUID, TRAM_ENTRY, 65, { x: 0.5, y: -1.4, z: 25.4 }, true, 10_500),
+      ]),
+      { seed: SEED },
+    );
+    expect(c.nearby.get(TRAM_GUID)!.transport!.value.docks).toEqual([
+      { x: 0.5, y: -1.4, z: 0.2 },
+      { x: 0.5, y: -1.4, z: 25.6 },
+    ]);
+  });
+
   test("a car's last report as it leaves the range clears docked and marks it out of range", () => {
     // The module reports a car only within the map's visibility range of
     // the character; one that leaves while docked must not read docked at
@@ -2602,6 +2623,7 @@ describe("game objects: names, goType and transports", () => {
     const t = c.nearby.get(TRAM_GUID)!.transport!.value;
     expect(t.inRange).toBe(false);
     expect(t.docked).toBeUndefined();
+    expect(t.periodMs).toBe(143_330); // the car's period, which the last report omits, does not go stale
     expect(t.docks).toEqual([{ x: 4.5, y: 8.4, z: -4.3 }]);
     const row = c.units({ type: "gameObject" }).find((r) => r.guid === TRAM_GUID)!;
     expect(row.docked).toBeUndefined();

@@ -6,7 +6,10 @@
  * world and hands the numbers in. The checks are `module/test/route.cpp`,
  * invented routes shaped like the ones that earned each rule. Beside it,
  * `module/src/WbWalk.h` holds the walker's clock and drift guard, checked by
- * `module/test/walk.cpp`: a world stall delays a walk and never ends it.
+ * `module/test/walk.cpp`: a world stall delays a walk and never ends it. And
+ * `module/src/WbCar.h` measures how far a character is from a transport's
+ * car, to its model's bounds rather than its anchor, checked by
+ * `module/test/car.cpp`.
  *
  * The module proper builds only inside an AzerothCore tree, so this is one of
  * the few pieces of it a checkout compiles (module-bounds.test.ts has the
@@ -43,3 +46,5 @@ async function buildAndRun(name: string): Promise<void> {
 test.skipIf(compiler === null)("the drop guard's verdict holds: stairs pass, walls and sustained steep slopes are refused, at the client's 50 degrees", () => buildAndRun("route"), 60_000);
 
 test.skipIf(compiler === null)("a world stall delays a walk and never ends it: the walker's step is capped inside the drift guard", () => buildAndRun("walk"), 60_000);
+
+test.skipIf(compiler === null)("a transport's range is measured to its car's model bounds: a lift anchored 250y from its deck is in range beside the deck", () => buildAndRun("car"), 60_000);

@@ -717,6 +717,27 @@ Wire protocol: unchanged, `1`. Every wire change below is an addition.
 
 ### Fixed
 
+- A dungeon lift reads `docked` and `periodMs` while the character is at it.
+  `WB_TRANSPORT_PROGRESS` reports a car within the map's visibility range of
+  the character, and the range was measured to the car's position, which is
+  its model's anchor. A lift modelled as a doodad of its instance's WMO is
+  anchored at the WMO's origin: The Mechanar's elevator sits at (0.5, -1.4)
+  with only its z animating, its deck near (254, 52), so a party on the deck
+  was ~250y from it, past the instance's 170y, and got one `inRange: false`
+  report and never `docked` or `periodMs` (a party rode it by polling
+  its own z). The range is now measured to the box the core keeps around
+  the car's model (`GameObjectModel::GetBounds`, the box boarding already
+  tests), and to its position only when the model is not loaded. That box
+  is axis-aligned around the model turned by its facing, so it is larger
+  than the model: a ship turned off the map's axes can be reported in range
+  well before its anchor is (up to ~120y for the Skybreaker). In the SDK, a
+  car's stops are told apart in 3D, so a lift's top and bottom are two
+  `docks` where they were one, and a car's `periodMs` survives its
+  leave-range report, which carries none. The car's `pos`, and so its row's
+  `x`/`y` and `distance` and every `docks` entry, stay the anchor the client
+  is sent: the Mechanar lift's two docks are both at (0.5, -1.4), not at its
+  deck, so the SDK's docking hint (a move within 12y of a dock) still never
+  fires there. Module change (uncompiled here; proven by a release).
 - A knockback in a dungeon that lies under the map's terrain no longer
   throws the character through the floor. The module flies a knockback (and
   a jump, and a fall after can-fly is lost) as an arc that lands on the first
