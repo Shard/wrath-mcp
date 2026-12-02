@@ -98,6 +98,13 @@ describe("bad_targets on a unit whose flags put it out of reach", () => {
       "bad_targets: Frost Lance (7322) on Thistlebore: the target is marked immune to players right now " +
         "(its unit flags), and the server refuses spells on it while it is",
     );
+    // A dormant guard spawned out of the fight: all three, and immune to NPCs (0x200) unnamed.
+    push(stub, values(53, CREATURE_GUID, { unitFlags: 0x0200_0306 }));
+    await folded(client, "SMSG_UPDATE_OBJECT", 53);
+    expect(await refuse(FROST_LANCE, 12)).toBe(
+      "bad_targets: Frost Lance (7322) on Thistlebore: the target is marked not attackable, not selectable and immune to players " +
+        "right now (its unit flags), and the server refuses spells on it while it is",
+    );
     // In combat (UNIT_FLAG_IN_COMBAT) is no such flag.
     push(stub, values(52, CREATURE_GUID, { unitFlags: 0x0008_0000 }));
     await folded(client, "SMSG_UPDATE_OBJECT", 52);

@@ -3455,7 +3455,9 @@ function badTargetsCause(state: StateCache, cast: PendingCast): { cause: string;
   if (marked.length > 0) {
     return {
       cause: "bad_targets",
-      said: `the target is marked ${marked.join(" and ")} right now (its unit flags), and the server refuses spells on it while it is`,
+      said:
+        `the target is marked ${marked.length > 1 ? `${marked.slice(0, -1).join(", ")} and ${marked.at(-1)}` : marked[0]} right now ` +
+        `(its unit flags), and the server refuses spells on it while it is`,
     };
   }
   return { cause: "bad_targets" };
