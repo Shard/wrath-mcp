@@ -137,6 +137,8 @@ export interface TraceTarget {
   kind: "creature" | "player" | "object" | "other";
   entry?: number;
   hpPct?: number;
+  /** Where a creature target is: `[x, y]` in whole yards on the character's map. Absent on a record from before it, and on any other kind. */
+  at?: [number, number];
 }
 
 /** A cast in progress; `endsAt` is epoch ms. */

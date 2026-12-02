@@ -307,6 +307,7 @@ const SANITIZE: { [K in TraceStateKey]: (v: unknown) => TraceState[K] | undefine
       kind: o["kind"] as TraceTarget["kind"],
       ...(finite(o["entry"]) ? { entry: o["entry"] } : {}),
       ...(finite(o["hpPct"]) ? { hpPct: o["hpPct"] } : {}),
+      ...(Array.isArray(o["at"]) && finite(o["at"][0]) && finite(o["at"][1]) ? { at: [o["at"][0], o["at"][1]] as [number, number] } : {}),
     };
   },
   cast: (v): TraceCast | null | undefined => {

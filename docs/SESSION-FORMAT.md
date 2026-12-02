@@ -173,8 +173,19 @@ Row kinds: `key`, `pos`, `state`, `flight`, `dict`.
 | `auras` | `[spellId, stacks, expiresAt, flags][]` | Sent whole on any change; `expiresAt` is epoch ms, 0 for no expiry. |
 | `combat`, `mounted`, `taxi`, `dead`, `ghost`, `resting` | boolean | |
 | `zone`, `area` | number or null | Ids only. |
-| `target` | object or null | `kind` (`creature`, `player`, `object`, `other`), and for a creature its `entry` and `hpPct`. A player target is `{ "kind": "player" }` and nothing else. |
+| `target` | object or null | `kind` (`creature`, `player`, `object`, `other`), and for a creature its `entry`, `hpPct` and `at`. A player target is `{ "kind": "player" }` and nothing else. |
 | `cast` | object or null | `spellId` and `endsAt` (epoch ms) of the cast in progress. |
+
+**A creature target's `at`** is where the creature is, `[x, y]` in whole
+yards on the character's own map: the position the client's unit cache holds
+for it, taken along its spline while it moves. It rides the `target` rows the
+trace already writes (one per change of the target's health), and is restated
+by itself only once the creature is 3 yards from the last `at` written, so a
+boss shuffling under a tank adds no rows. It is what lets a replay place the
+boss being fought, which the `nearby` ring cannot: the ring is gone when the
+session closes. Optional and additive: a record from before it has none, a
+unit the client has no position for has none, and a player target never has
+one. No z, no facing, no guid.
 
 **The sheet.** `money` (copper) and seven lists, each `null` until observed.
 Every list row is an array of numbers keyed by its leading fields.
