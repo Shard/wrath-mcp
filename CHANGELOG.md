@@ -728,7 +728,13 @@ Wire protocol: unchanged, `1`. Every wire change below is an addition.
   `disables` entry). A move across a shut door answers `path_incomplete`
   with `reachedPos` 1y short of its face, nothing moved, `force` or not; a
   door that shuts across a walk already under way ends it there, after part
-  of the walk, `path_incomplete` with that point. Audited as
+  of the walk, `path_incomplete` with that point. Either names the door
+  (`door`: guid, entry, position; additive on wire protocol `1`, and on
+  `MoveResult` and `moveToAsync`'s refusal), and its hint says a closed door
+  stands there and to open it (`interact`) or find what opens it, without
+  the mesh's "route around" or the unstuck() pointer, and opens no stretch
+  of the refusals that pointer is said once for. A ghost passes shut doors
+  and is not tested (operator decision, 2026-12-03). Audited as
   `op: "move_door"`. Module change (uncompiled here; proven by a release).
 - A dungeon lift reads `docked` and `periodMs` while the character is at it.
   `WB_TRANSPORT_PROGRESS` reports a car within the map's visibility range of

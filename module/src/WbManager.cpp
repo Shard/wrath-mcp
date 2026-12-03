@@ -2154,9 +2154,35 @@ namespace WrathBench
     {
         size_t seg{0};
         float along{0};
-        uint64_t guid{0};
-        uint32 entry{0};
+        DoorStopRec door;
     };
+
+    // The door a `path_incomplete` names (`door`): its guid, entry and
+    // position, what the client's own object list holds for it.
+    static DoorStopRec DoorRecOf(GameObject const* door)
+    {
+        DoorStopRec d;
+        d.guid = door->GetGUID().GetRawValue();
+        d.entry = door->GetEntry();
+        d.x = door->GetPositionX(); d.y = door->GetPositionY(); d.z = door->GetPositionZ();
+        return d;
+    }
+
+    static std::string DoorJson(DoorStopRec const& d)
+    {
+        return Json::Writer().AddGuid("guid", d.guid).Add("entry", d.entry)
+            .Add("x", (double)d.x).Add("y", (double)d.y).Add("z", (double)d.z).Str();
+    }
+
+    // A ghost passes doors (operator decision, 2026-12-03): a released
+    // spirit walks through a shut door, as in the original game, and a ghost
+    // cannot use a key, while corpse runs cross keyed doors. Dead with the
+    // ghost flag, and only the character itself; a body that is raised is
+    // alive from then on and is judged again.
+    static bool GhostPassesDoors(Unit const* mover, Player const* player)
+    {
+        return player && mover == player && !player->IsAlive() && player->HasPlayerFlag(PLAYER_FLAGS_GHOST);
+    }
     static bool FirstShutDoor(Unit* mover, std::vector<WbVec> const& pts, DoorHit& hit, uint32* scanned, uint32* doorsNear)
     {
         *scanned = 0;
@@ -2198,8 +2224,7 @@ namespace WrathBench
                 continue;
             hit.seg = i;
             hit.along = best;
-            hit.guid = stop->GetGUID().GetRawValue();
-            hit.entry = stop->GetEntry();
+            hit.door = DoorRecOf(stop);
             return true;
         }
         return false;
@@ -4386,8 +4411,12 @@ namespace WrathBench
         // A door shut across the walk (TickMover): the route ended short of
         // it, and how far it got is where the walk stopped.
         if (m.doorStop && std::strcmp(status, "path_incomplete") == 0)
+        {
             w.Raw("reachedPos", Json::Writer().Add("x", (double)m.destX).Add("y", (double)m.destY).Add("z", (double)m.destZ).Str());
+            w.Raw("door", DoorJson(m.door));
+        }
         m.doorStop = false;
+        m.door = DoorStopRec{};
         m.doorSeg = SIZE_MAX;
         m.doors.clear();
         EmitEvent(s, "WB_MOVE_RESULT", 0xFF01, w.Str());
@@ -4745,7 +4774,7 @@ namespace WrathBench
                 // forced route (a ledge walked) is judged too: `force` is for
                 // ledges, and no client walks through a door. Audited as
                 // move_door with what the search cost.
-                if (!r.status)
+                if (!r.status && !GhostPassesDoors(mover, player))
                 {
                     auto const t0 = std::chrono::steady_clock::now();
                     DoorHit hit;
@@ -4759,6 +4788,8 @@ namespace WrathBench
                         r.status = "path_incomplete";
                         r.hasReached = true;
                         r.reachedX = stop.x; r.reachedY = stop.y; r.reachedZ = stop.z;
+                        r.hasDoor = true;
+                        r.door = hit.door;
                         r.hasMeshZ = false;
                         r.points.resize(hit.seg + 1);
                         r.points.push_back(stop);
@@ -4769,7 +4800,7 @@ namespace WrathBench
                         a.Add("op", "move_door").Add("moveId", moveId).Add("shut", shut)
                             .Add("scanned", scanned).Add("doors", doorsNear).Add("costUs", costUs);
                         if (shut)
-                            a.AddGuid("door", hit.guid).Add("entry", hit.entry).Add("seg", (uint64_t)hit.seg)
+                            a.AddGuid("door", hit.door.guid).Add("entry", hit.door.entry).Add("seg", (uint64_t)hit.seg)
                                 .Add("along", (double)hit.along)
                                 .Raw("reachedPos", Json::Writer().Add("x", (double)r.reachedX).Add("y", (double)r.reachedY)
                                     .Add("z", (double)r.reachedZ).Str());
@@ -4805,6 +4836,8 @@ namespace WrathBench
             w.Raw("pos", PosJson(mover->GetPositionX(), mover->GetPositionY(), mover->GetPositionZ(), mover->GetOrientation()));
             if (r.hasReached)
                 w.Raw("reachedPos", Json::Writer().Add("x", (double)r.reachedX).Add("y", (double)r.reachedY).Add("z", (double)r.reachedZ).Str());
+            if (r.hasDoor)
+                w.Raw("door", DoorJson(r.door));
             if (r.hasDrop)
             {
                 w.Add("dz", (double)r.dropDz);
@@ -4833,6 +4866,7 @@ namespace WrathBench
         m.doorSeg = SIZE_MAX;
         m.doors.clear();
         m.doorStop = false;
+        m.door = DoorStopRec{};
         m.force = force;
         m.inFall = false;
         m.fallStartMs = 0;
@@ -7012,7 +7046,15 @@ namespace WrathBench
             // reaching it is not caught, nor one shut on a body inside it (it
             // is leaving). Not mid-fall, not on a flown leg (judged by line of
             // sight), and not on a segment with an end aboard a transport.
-            if (!m.flying && !m.inFall)
+            // A ghost passes doors (GhostPassesDoors): its segment is marked
+            // gathered with none, so a body raised mid-route is judged from
+            // the next segment it enters.
+            if (GhostPassesDoors(mover, player))
+            {
+                m.doorSeg = m.seg;
+                m.doors.clear();
+            }
+            else if (!m.flying && !m.inFall)
             {
                 float const lift = mover->GetCollisionHeight() * DOOR_BODY_FRACTION;
                 if (m.doorSeg != m.seg)
@@ -7058,6 +7100,7 @@ namespace WrathBench
                         m.points.push_back(stop);
                         m.destX = stop.x; m.destY = stop.y; m.destZ = stop.z;
                         m.doorStop = true;
+                        m.door = DoorRecOf(shut);
                         m.hasMeshZ = false;
                         Audit(s, "action", Json::Writer().Add("op", "move_door").Add("moveId", m.moveId).Add("shut", true)
                             .Add("walking", true).AddGuid("door", shut->GetGUID().GetRawValue()).Add("entry", shut->GetEntry())
