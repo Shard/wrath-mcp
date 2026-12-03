@@ -220,6 +220,32 @@ describe("an Opening spell at an object flagged locked", () => {
     await stub.stop();
   });
 
+  test("lootCorpse on a chest already open (a rogue's Pick Lock) empties the window, nothing cast", async () => {
+    const stub = startStub({
+      onConnect: () => frames([...loginSequence, selfCreate, chestCreate, chestLootResponse(30, 25)]),
+      failAction: (a) => (a === "cast_spell" ? json({ ok: false, error: "locked", entry: 7001, keys: [], lockpick: 1 }, 409) : undefined),
+    });
+    const client = await inWorld(stub, 30);
+    const pending = client.lootCorpse(CHEST_GUID, { timeout: 2000 });
+    await untilAction(stub, "loot_release");
+    push(stub, frame(92, "SMSG_LOOT_RELEASE_RESPONSE", { guid: CHEST_GUID }));
+    expect(await pending).toMatchObject({ gold: 25 });
+    expect(stub.actions.map((a) => a.action)).toEqual(["loot_item", "loot_money", "loot_release"]);
+    client.close();
+    await stub.stop();
+  });
+
+  test("the castSpell hint fits the harness block's 320 characters at its longest", async () => {
+    const stub = startStub({ onConnect: () => frames([...loginSequence, selfCreate, keyAt(KEYRING_SLOT), keyCreate, keyQuery]) });
+    const client = await inWorld(stub, keyQuery.seq);
+    const long = { entry: 4_000_000_000, keys: [KEY_ENTRY, 4_000_000_001], lockpick: 5000 };
+    const guid = "17370386827624595";
+    const h = lockedHint(client.state, guid, long, `lootCorpse("${guid}")`);
+    expect(h.length).toBeLessThanOrEqual(320);
+    client.close();
+    await stub.stop();
+  });
+
   test("lootCorpse on a chest flagged locked, key carried: the key is used and the window emptied", async () => {
     const stub = startStub({
       onConnect: () => frames([...loginSequence, selfCreate, chestCreate, keyAt(KEYRING_SLOT), keyCreate, keyQuery]),

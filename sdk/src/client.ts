@@ -10319,7 +10319,14 @@ export class WrathClient {
       try {
         const chest = this.isChest(id);
         let first: StreamEvent;
-        if (chest) {
+        // A window already open on this chest (a rogue's Pick Lock cast at
+        // it, a key used on it by hand) is emptied as it stands, nothing cast:
+        // an Opening spell at a chest flagged locked would be refused.
+        const open = chest ? this.state.lastLoot() : undefined;
+        const openEvent = open !== undefined && open.guid === id ? this.events.recent().find((e) => e.seq === open.seq) : undefined;
+        if (open !== undefined && openEvent !== undefined) {
+          first = { ...openEvent, data: { ...(openEvent.data as LootResponseData), gold: open.gold, items: open.items } };
+        } else if (chest) {
           const opened = await this.openChest(id, sinceSeq, timeout);
           if ("locked" in opened) {
             const hint = lockedHint(this.state, id, opened.locked);

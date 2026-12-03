@@ -735,6 +735,8 @@ Wire protocol: unchanged, `1`. Every wire change below is an addition.
   entry, keys, lockpick, hint }`. `lootCorpse` does the same for a chest
   flagged locked (`status: "locked"`), and `castSpell` rejects as
   `castSpell locked`. A consumable key is spent by its use, as in the game.
+  `lootCorpse` on a chest whose window is already open (a rogue's Pick Lock
+  cast at it) empties that window and casts nothing.
   Module change (syntax-checked against the pinned core, not built or run
   here; proven by a release).
 - A ground `move_to` no longer walks through a door the server holds shut.
