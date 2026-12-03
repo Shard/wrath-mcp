@@ -717,6 +717,26 @@ Wire protocol: unchanged, `1`. Every wire change below is an addition.
 
 ### Fixed
 
+- A locked door no longer opens to a character without its key. The core's
+  `CMSG_GAMEOBJ_USE` opens a door or presses a button whatever its lock
+  (`GameObject::Use`), and accepts an open-hand Opening spell on a lock's
+  skill-0 case whatever the object's `GO_FLAG_LOCKED` (`Spell::CanOpenLock`):
+  both checks are the client's, and the module made neither, so a party
+  member without the key opened a keyed dungeon door by `interact`, and
+  `lootCorpse` opened a chest that takes lockpicking for any class. The module now refuses, nothing sent, `409 locked` with the
+  object's `entry`, its key items (`keys`) and its lockpicking skill
+  (`lockpick`; additive on wire protocol `1`): `interact` on a door or
+  button flagged locked, or whose lock no open hand works, and `cast_spell`
+  of an open-hand Opening spell at any object flagged locked. `interact`
+  then uses a fitting key the character carries, in the bags or on the
+  keyring, as a client does (`use_item` of the key aimed at the door, which
+  the server checks against the lock), and answers the key's refusal as
+  `useItem` does; without one it answers `{ ok: false, status: "locked",
+  entry, keys, lockpick, hint }`. `lootCorpse` does the same for a chest
+  flagged locked (`status: "locked"`), and `castSpell` rejects as
+  `castSpell locked`. A consumable key is spent by its use, as in the game.
+  Module change (syntax-checked against the pinned core, not built or run
+  here; proven by a release).
 - A ground `move_to` no longer walks through a door the server holds shut.
   The navmesh is built without game objects, so it routes through a doorway
   whatever the door's state, and nothing on a walked route tested game

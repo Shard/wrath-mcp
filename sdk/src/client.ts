@@ -32,6 +32,7 @@ import {
   deleteSessionResponseSchema,
   errorBodySchema,
   faceResponseSchema,
+  formatGuid,
   guidKey,
   healthResponseSchema,
   isDecodeError,
@@ -837,6 +838,8 @@ export const KNOWN_ERROR_CODES = [
   "opcode_not_allowed",
   "invalid_payload",
   "payload_too_large",
+  // a lock the client honours (interact, cast_spell)
+  "locked",
 ] as const;
 
 export type KnownErrorCode = (typeof KNOWN_ERROR_CODES)[number];
@@ -1005,6 +1008,9 @@ const ERROR_CODE_HINTS: Record<string, string> = {
     "the raw payload did not reach the module as whole hex bytes — pass a field list like " +
     "[{ u32: id }, { guid: unit.guid }] and let the SDK pack it",
   payload_too_large: "a raw payload is capped at 512 bytes — no client packet on the allowlist needs more",
+  // interact, castSpell and lootCorpse say what the lock takes in their own
+  // hint (`lockedHint`); this is the bare code's reading anywhere else.
+  locked: "that object is locked and a client would not open it this way: it takes its key or lockpicking, or opens to something in the world; nothing was sent",
 };
 
 export class WrathRequestError extends Error {
@@ -2695,6 +2701,81 @@ const LOOT_PUSH_GRACE_MS = 1500;
 const CHEST_OPEN_SPELLS: readonly number[] = [6478, 3365, 6247, 6477];
 /** SpellCastResult: the lock does not fit the spell (or the target is no lock). */
 const SPELL_FAILED_BAD_TARGETS = 12;
+
+/**
+ * What the module's `409 locked` says a lock takes, as a client's tooltip
+ * reads it from its own Lock.dbc (module/PROTOCOL.md, `interact`): the
+ * object's entry, its key items and the lockpicking skill, when it has one.
+ */
+export interface LockNeeds {
+  readonly entry: number | undefined;
+  readonly keys: readonly number[];
+  readonly lockpick: number | undefined;
+}
+
+/** The lock off a `409 locked` body; absent fields read as nothing asked. */
+function lockNeedsOf(body: ErrorBody): LockNeeds {
+  const b = body as { entry?: unknown; keys?: unknown; lockpick?: unknown };
+  const keys = Array.isArray(b.keys) ? b.keys.filter((k): k is number => typeof k === "number") : [];
+  return {
+    entry: typeof b.entry === "number" ? b.entry : undefined,
+    keys,
+    lockpick: typeof b.lockpick === "number" ? b.lockpick : undefined,
+  };
+}
+
+/** The keyring's `invSlot<n>` (`KEYRING_SLOT_START`..`KEYRING_SLOT_END - 1`): bag 255 at these slots, as `use_item` takes them. */
+const KEYRING_FIRST_SLOT = 86;
+const KEYRING_LAST_SLOT = 117;
+
+/**
+ * A carried key that fits: the first of `keys` in the bags (`state.bag()`
+ * order), else on the keyring, which no view lists. The client finds the key
+ * the same way, from its own inventory, before it uses it on the lock.
+ */
+function carriedKey(state: StateCache, keys: readonly number[]): BagSlotItem | undefined {
+  if (keys.length === 0) return undefined;
+  const fits = (id: number | undefined): id is number => id !== undefined && keys.includes(id);
+  const inBag = state.bag().items.find((i) => fits(i.itemId));
+  if (inBag !== undefined) return inBag;
+  for (let slot = KEYRING_FIRST_SLOT; slot <= KEYRING_LAST_SLOT; slot++) {
+    const lo = state.self.fields.get(`invSlot${slot}Lo`);
+    const hi = state.self.fields.get(`invSlot${slot}Hi`);
+    if (!lo && !hi) continue;
+    const guid = formatGuid((BigInt(hi?.value ?? 0) << 32n) | BigInt((lo?.value ?? 0) >>> 0));
+    if (guid === "0") continue;
+    const item = state.nearby.get(guid);
+    const itemId = item?.entry?.value;
+    if (!fits(itemId)) continue;
+    return { bag: 255, slot, guid, itemId, count: item?.fields.get("stackCount")?.value, name: state.items.get(itemId)?.value?.name };
+  }
+  return undefined;
+}
+
+/**
+ * The one sentence a lock's refusal carries: what the object is, and what
+ * its lock takes — its key items by name where the item cache has them, and
+ * lockpicking — or that nothing a player carries opens it. `usesKey` is the
+ * call that opens it with a fitting key the caller carries, when one is
+ * carried (a `castSpell` at it; `interact` and `lootCorpse` use the key
+ * themselves).
+ */
+export function lockedHint(state: StateCache, guid: string, lock: LockNeeds, usesKey?: string): string {
+  const name = state.units({ type: "gameObject" }).find((u) => u.guid === guid)?.name;
+  const what = name !== undefined ? JSON.stringify(name) : lock.entry !== undefined ? `game object ${lock.entry}` : "that object";
+  const keyName = (id: number) => {
+    const n = state.items.get(id)?.value?.name;
+    return n === undefined ? `item ${id}` : `${JSON.stringify(n)} (item ${id})`;
+  };
+  const ways: string[] = [];
+  if (lock.keys.length > 0) {
+    ways.push(`its key, ${lock.keys.map(keyName).join(" or ")}, which you ${usesKey === undefined ? "do not carry" : `carry: ${usesKey} uses it`}`);
+  }
+  if (lock.lockpick !== undefined) ways.push(`lockpicking ${lock.lockpick} (Pick Lock cast at it)`);
+  return ways.length > 0
+    ? `${what} is locked: it opens only to ${ways.join(", or to ")}; nothing was sent.`
+    : `${what} is locked, and no key or lockpicking opens it: something in the world does; nothing was sent.`;
+}
 /** Loot slot types the auto-loot sequence stores: ALLOW_LOOT (0) and OWNER (4). */
 const isStorableSlot = (i: { slotType: number }): boolean => i.slotType === 0 || i.slotType === 4;
 /** The raw trade opcodes whose effect a client's own window shows and no packet echoes (`StateCache.tradeSent`). */
@@ -2726,8 +2807,17 @@ function openRollsHint(rolls: readonly PendingRoll[], now: number): string {
   );
 }
 
-/** `interact(guid)` on a chest: the opcode would be dropped, so it is refused with the way that works. */
-export type InteractResult = ActionResponse | { readonly ok: false; readonly status: "chest"; readonly hint: string };
+/**
+ * `interact(guid)`: the ack; on a chest, a refusal with the way that works
+ * (the opcode would be dropped); on a locked door or button, the key's use
+ * when one is carried (`key` names it, or its use's refusal), else a
+ * `locked` refusal with what the lock takes. Nothing is sent on a refusal.
+ */
+export type InteractResult =
+  | (ActionResponse & { readonly key?: number })
+  | { readonly ok: false; readonly status: "chest"; readonly hint: string }
+  | ({ readonly ok: false; readonly status: "locked"; readonly hint: string } & LockNeeds)
+  | Extract<UseItemResult, { ok: false; status: "cast_failed" | "refused" }>;
 
 export interface LootOptions {
   /** How long to wait for the loot window / release, in ms. Default 10000. */
@@ -2834,10 +2924,21 @@ export type LootResult =
       readonly status: "not_opened";
       readonly gold: 0;
       readonly items: readonly [];
-      /** SpellCastResult code of the last refusal (12 = bad targets: no open-hand lock type fits). */
+      /**
+       * SpellCastResult code of the last refusal (12 = bad targets: no open-hand lock type fits);
+       * for a key used on a locked chest, the key's refusal as `useItem` reports it.
+       */
       readonly reason: number;
       readonly hint: string;
     }
+  | ({
+      /** A chest flagged locked, and no fitting key carried: nothing was sent (`lockedHint`). */
+      readonly ok: false;
+      readonly status: "locked";
+      readonly gold: 0;
+      readonly items: readonly [];
+      readonly hint: string;
+    } & LockNeeds)
   | {
       readonly ok: false;
       readonly status: "none_stored";
@@ -6070,6 +6171,17 @@ export class WrathClient {
       return await this.dispatchCast(spellId, targetGuid, aim);
     } catch (err) {
       if (this.pendingCasts.get(spellId) === cast) this.pendingCasts.delete(spellId);
+      // An open-hand Opening spell at an object flagged locked: refused by
+      // the module, nothing sent, and said as castSpell's other refusals are.
+      if (err instanceof WrathRequestError && err.code === "locked" && targetGuid !== undefined) {
+        const lock = lockNeedsOf(err.body);
+        const usesKey = carriedKey(this.state, lock.keys) === undefined
+          ? undefined
+          : `${this.isChest(targetGuid) ? "lootCorpse" : "interact"}("${targetGuid}")`;
+        const hint = lockedHint(this.state, targetGuid, lock, usesKey);
+        this.noteActionHint("castSpell", "locked", hint);
+        throw new Error(`castSpell locked: ${hint}`);
+      }
       throw err;
     }
   }
@@ -6266,8 +6378,15 @@ export class WrathClient {
   }
 
   /**
-   * `CMSG_GAMEOBJ_USE` — chests, doors, quest objects. Takes the guid string,
+   * `CMSG_GAMEOBJ_USE` — doors, buttons, quest objects. Takes the guid string,
    * a unit from `state.units(...)` / `state.closest(...)`, or its name.
+   *
+   * A door or button whose lock a client honours is refused by the module,
+   * nothing sent (`409 locked`, module/PROTOCOL.md): the core opens it to a
+   * plain use whatever its lock, so the check is the client's. A client
+   * opens one with its key the way it uses any item, `CMSG_USE_ITEM` of the
+   * key at it, so with a fitting key carried (bags or keyring) that is what
+   * is sent; without one the answer is `locked` with what the lock takes.
    */
   interact(target: GuidOrUnit): Promise<WithResolved<InteractResult>> {
     return this.byName(target, "interact(guid)", async (guid) => {
@@ -6280,8 +6399,39 @@ export class WrathClient {
             "lock's Opening spell at it) — call lootCorpse(guid) instead, which casts, waits for the window and empties it",
         };
       }
-      return this.action({ action: "interact", guid });
+      try {
+        return await this.action({ action: "interact", guid });
+      } catch (e) {
+        if (!(e instanceof WrathRequestError && e.code === "locked")) throw e;
+        const lock = lockNeedsOf(e.body);
+        const key = carriedKey(this.state, lock.keys);
+        if (key !== undefined) return this.useKeyAt(key, guid);
+        const hint = lockedHint(this.state, guid, lock);
+        this.noteActionHint("interact", "locked", hint);
+        return { ok: false, status: "locked", ...lock, hint };
+      }
     });
+  }
+
+  /**
+   * Use a carried key on a locked object, as a client does: `use_item` of
+   * the key aimed at it, the key's own Opening spell, which the server checks
+   * against the lock's key items (`Spell::CanOpenLock`). The server's refusal
+   * of the spell, or of the item, comes back as `useItem`'s does.
+   */
+  private async useKeyAt(
+    key: BagSlotItem,
+    guid: string,
+  ): Promise<(ActionResponse & { key: number }) | Extract<UseItemResult, { ok: false; status: "cast_failed" | "refused" }>> {
+    const sinceSeq = this.events.recent(1)[0]?.seq;
+    const ack = await this.action({ action: "use_item", bag: key.bag, slot: key.slot, targetGuid: guid });
+    const spellId = onUseSpellOf(this.state, key);
+    if (spellId !== undefined) {
+      const refusal = await this.useItemVerdict(key, spellId, sinceSeq, { targetGuid: guid });
+      // useItemVerdict answers only these two refusals.
+      if (refusal !== undefined) return refusal as Extract<UseItemResult, { ok: false; status: "cast_failed" | "refused" }>;
+    }
+    return { ...ack, key: key.itemId ?? 0 };
   }
 
   /** Whether the state cache knows `guid` as a chest-type game object. */
@@ -6299,11 +6449,28 @@ export class WrathClient {
     guid: string,
     since: number | undefined,
     timeout: number,
-  ): Promise<{ window: StreamEvent } | { refused: number }> {
+  ): Promise<{ window: StreamEvent } | { refused: number } | { locked: LockNeeds } | { keyRefused: Extract<UseItemResult, { ok: false }> }> {
     let from = since;
     let lastResult = SPELL_FAILED_BAD_TARGETS;
     for (const spellId of CHEST_OPEN_SPELLS) {
-      await this.dispatchCast(spellId, guid);
+      try {
+        await this.dispatchCast(spellId, guid);
+      } catch (e) {
+        // A chest flagged locked takes no open-hand Opening spell (the
+        // module's 409, nothing sent): its key, carried, is used on it the
+        // way interact uses a door's, and the window it opens is awaited.
+        if (!(e instanceof WrathRequestError && e.code === "locked")) throw e;
+        const lock = lockNeedsOf(e.body);
+        const key = carriedKey(this.state, lock.keys);
+        if (key === undefined) return { locked: lock };
+        const used = await this.useKeyAt(key, guid);
+        if (used.ok === false) return { keyRefused: used };
+        const window = await this.waitEvent(
+          (ev) => (from === undefined || ev.seq > from) && !isDecodeError(ev.data) && isEvent(ev, "SMSG_LOOT_RESPONSE") && guidKey((ev.data as LootResponseData).guid) === guid,
+          { timeout, description: `the loot window after using ${key.name ?? `item ${key.itemId}`} on ${guid}` },
+        );
+        return { window };
+      }
       const verdict = await this.waitEvent(
         (e) =>
           (from === undefined || e.seq > from) &&
@@ -10154,6 +10321,16 @@ export class WrathClient {
         let first: StreamEvent;
         if (chest) {
           const opened = await this.openChest(id, sinceSeq, timeout);
+          if ("locked" in opened) {
+            const hint = lockedHint(this.state, id, opened.locked);
+            this.noteActionHint("lootCorpse", "locked", hint);
+            return { ok: false, status: "locked", gold: 0, items: [], ...opened.locked, hint };
+          }
+          if ("keyRefused" in opened) {
+            // The key's use refused (moving, too far): said as useItem says it.
+            const k = opened.keyRefused as Extract<UseItemResult, { ok: false; status: "cast_failed" | "refused" }>;
+            return { ok: false, status: "not_opened", gold: 0, items: [], reason: k.result, hint: k.hint };
+          }
           if ("refused" in opened) {
             return {
               ok: false,
@@ -11831,6 +12008,7 @@ export const CLIENT_PLUMBING: ReadonlySet<string> = new Set([
   "lootRollRefusal",
   "targetGuid",
   "isChest",
+  "useKeyAt",
   "openChest",
   "emptyLootWindow",
   "useItemVerdict",

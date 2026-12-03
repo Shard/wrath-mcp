@@ -5206,6 +5206,111 @@ namespace WrathBench
             w.Add("destX", (double)t.x).Add("destY", (double)t.y).Add("destZ", (double)t.z);
     }
 
+    // A game object's lock as a client reads it before it acts on the object:
+    // the template's lock id (GameObjectTemplate::GetLockId, the data word of
+    // SMSG_GAMEOBJECT_QUERY_RESPONSE), that id's row in the client's own
+    // Lock.dbc, and the object's GAMEOBJECT_FLAGS. The core does not check a
+    // lock on CMSG_GAMEOBJ_USE (GameObject::Use opens a door or presses a
+    // button whatever its lock) and checks it on an Opening cast without
+    // GO_FLAG_LOCKED (Spell::CanOpenLock), so both checks are the client's,
+    // and the module, standing in for the client, makes them
+    // (docs/CONTRACTS.md, "Interaction").
+    struct LockFacts
+    {
+        bool flagged{false};          // GO_FLAG_LOCKED: "Locked" on the tooltip
+        bool asks{false};             // the lock has a case at all
+        bool freeCase{false};         // a case an open hand works: an Opening lock type at skill 0
+        std::vector<uint32> keys;     // the key items (LOCK_KEY_ITEM)
+        int32 lockpick{-1};           // the lowest lockpicking skill (LOCKTYPE_PICKLOCK), -1 for none
+    };
+
+    // The lock types whose Opening spells every character knows (skill line
+    // 183, learned with the GENERIC skill): open, treasure, quick open,
+    // tinkering, kneeling, attacking and slow open. A case of one of them at
+    // skill 0 asks nothing of the hand that works it.
+    static bool IsOpenHandLockType(uint32 lockType)
+    {
+        switch (lockType)
+        {
+            case LOCKTYPE_OPEN: case LOCKTYPE_TREASURE: case LOCKTYPE_QUICK_OPEN: case LOCKTYPE_OPEN_TINKERING:
+            case LOCKTYPE_OPEN_KNEELING: case LOCKTYPE_OPEN_ATTACKING: case LOCKTYPE_SLOW_OPEN:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    static LockFacts LockOf(GameObject const* go)
+    {
+        LockFacts f;
+        f.flagged = go->HasGameObjectFlag(GO_FLAG_LOCKED);
+        LockEntry const* lock = sLockStore.LookupEntry(go->GetGOInfo()->GetLockId());
+        if (!lock)
+            return f;
+        for (uint8 i = 0; i < MAX_LOCK_CASE; ++i)
+        {
+            if (!lock->Type[i])
+                continue;
+            f.asks = true;
+            if (lock->Type[i] == LOCK_KEY_ITEM && lock->Index[i])
+                f.keys.push_back(lock->Index[i]);
+            else if (lock->Type[i] == LOCK_KEY_SKILL && lock->Index[i] == LOCKTYPE_PICKLOCK)
+                f.lockpick = f.lockpick < 0 ? int32(lock->Skill[i]) : std::min(f.lockpick, int32(lock->Skill[i]));
+            else if (lock->Type[i] == LOCK_KEY_SKILL && !lock->Skill[i] && IsOpenHandLockType(lock->Index[i]))
+                f.freeCase = true;
+        }
+        return f;
+    }
+
+    // Whether a client right-clicking this door or button would send no
+    // CMSG_GAMEOBJ_USE. GO_FLAG_LOCKED is what makes a lock's open-hand case
+    // stop answering: the keyed dungeon doors (lock 299, say: a key,
+    // lockpicking, and a quick-open case at skill 0) carry it, and
+    // the instance scripts that let players through a keyed door clear it
+    // (instance_karazhan.cpp, GO_SIDE_ENTRANCE_DOOR; instance_ulduar.cpp,
+    // GO_KEEPERS_GATE). Without it, a lock with an open-hand case opens to a
+    // click; a lock with none (a key-only cage, a lockpicking-only door)
+    // opens only to what it asks. The key goes through CMSG_USE_ITEM of the
+    // key at the object, which Spell::CanOpenLock checks against the cast
+    // item; lockpicking is a rogue's Pick Lock cast at it.
+    static bool UseIsLocked(GameObject const* go, LockFacts const& f)
+    {
+        GameobjectTypes const type = go->GetGoType();
+        if (type != GAMEOBJECT_TYPE_DOOR && type != GAMEOBJECT_TYPE_BUTTON)
+            return false;
+        return f.flagged || (f.asks && !f.freeCase);
+    }
+
+    // Whether a client would cast this spell at the object: an Opening
+    // spell's open-hand lock type (SPELL_EFFECT_OPEN_LOCK with one of those
+    // lock types as its misc value) is not, at an object flagged locked.
+    // Pick Lock (LOCKTYPE_PICKLOCK), the gathering spells and a key item's
+    // own spell (cast through use_item) are the server's to judge.
+    static bool OpeningIsLocked(LockFacts const& f, SpellInfo const* spell)
+    {
+        if (!f.flagged || !spell)
+            return false;
+        for (SpellEffectInfo const& e : spell->Effects)
+            if (e.Effect == SPELL_EFFECT_OPEN_LOCK && IsOpenHandLockType(uint32(e.MiscValue)))
+                return true;
+        return false;
+    }
+
+    // `409 locked`, nothing sent, with what the client's tooltip says the
+    // lock takes: the object's entry, its key items and the lockpicking skill.
+    static std::string LockedBody(GameObject const* go, LockFacts const& f)
+    {
+        std::string keys = "[";
+        for (std::size_t i = 0; i < f.keys.size(); ++i)
+            keys += (i ? "," : "") + std::to_string(f.keys[i]);
+        keys += "]";
+        Json::Writer w;
+        w.Add("ok", false).Add("error", "locked").Add("entry", go->GetEntry()).Raw("keys", keys);
+        if (f.lockpick >= 0)
+            w.Add("lockpick", f.lockpick);
+        return w.Str();
+    }
+
     // Every action that is one synthesized client opcode through the stock
     // handlers (docs/CONTRACTS.md action contract). The ack means "opcode
     // queued"; the game outcome arrives as whitelisted events.
@@ -5249,6 +5354,15 @@ namespace WrathBench
             CastTargets targets;
             if (char const* bad = ParseCastTargets(req, targets))
                 return err(400, bad);
+            // An open-hand Opening spell at an object flagged locked is a cast
+            // no client makes (LockFacts above): refused, nothing sent.
+            if (targets.unit && ObjectGuid(targets.unit).IsGameObject())
+                if (GameObject const* go = player->GetMap()->GetGameObject(ObjectGuid(targets.unit)))
+                {
+                    LockFacts const lock = LockOf(go);
+                    if (OpeningIsLocked(lock, sSpellMgr->GetSpellInfo(spellId)))
+                        return ack->Answer({409, LockedBody(go, lock)});
+                }
             // castCount is the client's own counter (BenchSession::castCount):
             // with 0 the core skips its in-progress check (Spell::prepare) and
             // a cast sent during another cancels it, where a client's is
@@ -5271,6 +5385,15 @@ namespace WrathBench
         }
         else if (action == "interact")
         {
+            // A door or button whose lock a client honours (UseIsLocked) is
+            // never sent CMSG_GAMEOBJ_USE, which the core does not check
+            // against the lock: refused, nothing sent.
+            if (GameObject const* go = player->GetMap()->GetGameObject(ObjectGuid(guid)))
+            {
+                LockFacts const lock = LockOf(go);
+                if (UseIsLocked(go, lock))
+                    return ack->Answer({409, LockedBody(go, lock)});
+            }
             p = new WorldPacket(CMSG_GAMEOBJ_USE, 8);
             *p << uint64(guid);
         }
