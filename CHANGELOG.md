@@ -717,6 +717,25 @@ Wire protocol: unchanged, `1`. Every wire change below is an addition.
 
 ### Fixed
 
+- A ground `move_to` no longer walks through a door the server holds shut.
+  The navmesh is built without game objects, so it routes through a doorway
+  whatever the door's state, and nothing on a walked route tested game
+  objects (a flown leg, the edge drop and the arcs already did, by line of
+  sight). A walked route is now tested at mid-body height against the
+  models of the doors near it, `GAMEOBJECT_TYPE_DOOR` only, by the core's
+  own `GameObjectModel::intersectRay`, which sees a door while its
+  collision is on (shut, spawned, in phase, not switched off by a
+  `disables` entry). A move across a shut door answers `path_incomplete`
+  with `reachedPos` 1y short of its face, nothing moved, `force` or not; a
+  door that shuts across a walk already under way ends it there, after part
+  of the walk, `path_incomplete` with that point. Either names the door
+  (`door`: guid, entry, position; additive on wire protocol `1`, and on
+  `MoveResult` and `moveToAsync`'s refusal), and its hint says a closed door
+  stands there and to open it (`interact`) or find what opens it, without
+  the mesh's "route around" or the unstuck() pointer, and opens no stretch
+  of the refusals that pointer is said once for. A ghost passes shut doors
+  and is not tested (operator decision, 2026-12-03). Audited as
+  `op: "move_door"`. Module change (uncompiled here; proven by a release).
 - A dungeon lift reads `docked` and `periodMs` while the character is at it.
   `WB_TRANSPORT_PROGRESS` reports a car within the map's visibility range of
   the character, and the range was measured to the car's position, which is

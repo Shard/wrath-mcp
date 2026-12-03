@@ -134,6 +134,15 @@ namespace WrathBench
         uint32 page{0};
     };
 
+    // A door the server holds shut across a walked route (docs/CONTRACTS.md
+    // "Pathing"): the one a `path_incomplete` names as `door`.
+    struct DoorStopRec
+    {
+        uint64_t guid{0};
+        uint32 entry{0};
+        float x{0}, y{0}, z{0};     // the door's own position
+    };
+
     // Per-session synthesized-movement state. Touched only on the
     // world thread (DoMoveTo/DoStop/DoFace and the Update tick), so unlocked.
     struct MoveState
@@ -168,6 +177,10 @@ namespace WrathBench
         uint64_t moverGuid{0};      // the unit this walk drives when it is not the character (a vehicle, a possessed unit); 0 for the character
         bool flying{false};         // a straight flown leg: flight speed, no water, no ledges; areatriggers only for the character's own
         float pitch{0};             // a flown leg's pitch, the line's own slope (radians, up positive)
+        size_t doorSeg{SIZE_MAX};   // the segment `doors` was gathered for (TickMover)
+        std::vector<uint64_t> doors; // ... the doors whose model bounds its body line crosses, open or shut, by guid
+        bool doorStop{false};       // a door shut across the walk: the route ends short of it and the verdict is `path_incomplete`
+        DoorStopRec door;           // ... that door
     };
 
     // Per-token headless session. See docs/METHODOLOGY.md ("Client fidelity")
@@ -602,6 +615,8 @@ namespace WrathBench
             // joins: the walk is the step to it (op: move_end_slop).
             bool slopEnd{false};
             uint32 longPolys{0};
+            bool hasDoor{false};         // path_incomplete: a door the server holds shut stands across the route (door)
+            DoorStopRec door;
             bool nearestSearched{false}; // target_off_mesh: the bounded search for mesh near the target ran
             bool hasNearest{false};      // ... and found a point (nearestX/Y/Z)
             float nearestX{0}, nearestY{0}, nearestZ{0};
