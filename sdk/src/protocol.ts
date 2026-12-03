@@ -949,6 +949,12 @@ export const moveResultDataSchema = z.looseObject({
   pathLength: z.number().optional(),
   /** `path_incomplete`: how far the mesh could get toward the request; `drop`: the ledge edge. */
   reachedPos: z.looseObject({ x: z.number(), y: z.number(), z: z.number() }).optional(),
+  /**
+   * `path_incomplete` only, when a door the server holds shut stands across
+   * the route: that door (its guid, entry and position), and `reachedPos` is
+   * where the walk stops short of it. Absent from a module that predates it.
+   */
+  door: z.looseObject({ guid: guidSchema, entry: z.number(), x: z.number(), y: z.number(), z: z.number() }).optional(),
   /** `drop` only: the signed vertical step the route would have taken past `reachedPos`. */
   dz: z.number().optional(),
   /** `drop` only: the requested point, echoed. */

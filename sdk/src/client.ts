@@ -1301,6 +1301,7 @@ export type MoveResult =
       readonly ts?: undefined;
       readonly pathLength?: undefined;
       readonly reachedPos?: undefined;
+      readonly door?: undefined;
       readonly dz?: undefined;
       readonly surfaceZ?: undefined;
       readonly nearest?: undefined;
@@ -1335,6 +1336,12 @@ export type MoveResult =
        */
       readonly reachedPos?: Point3;
       /**
+       * `path_incomplete` only, when a door the server holds shut stands
+       * across the route: the door, and `reachedPos` is where the walk stops
+       * short of it. `interact(door.guid)` uses it as a client's click does.
+       */
+      readonly door?: MoveDoor;
+      /**
        * `target_off_mesh` only: the walkable ground nearest the requested
        * point within 20y that a move from where the character stands can
        * reach, or `null` when none is within that.
@@ -1351,6 +1358,15 @@ export type MoveResult =
       /** What the status means and what to try next. See `MOVE_HINTS`. */
       readonly hint?: string;
     };
+
+/** A door the server holds shut across a move's route (`MoveResult.door`): the game object and where it stands. */
+export interface MoveDoor {
+  readonly guid: string;
+  readonly entry: number;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
 
 /** How far one move reaches, across and (flown) up or down: the module's bound (PROTOCOL.md, `too_far`). */
 const MOVE_REACH_YARDS = 250;
@@ -1421,7 +1437,9 @@ export const MOVE_HINTS: Readonly<Record<string, (point: MovePoint, data: MoveRe
     `cast, ignores pathing, and returns you to your bound inn; retry it if the cast fails with ` +
     `SPELL_FAILED_MOVING.`,
   path_incomplete: (p, d) =>
-    d.flight === true
+    d.door !== undefined
+      ? doorHint(p, d)
+      : d.flight === true
       ? `the straight flight line to (${fmtXY(p)}, z ${p.z.toFixed(1)}) runs into terrain or a building` +
         (d.reachedPos ? `; it is clear as far as reachedPos (${fmtXY(d.reachedPos)}, z ${d.reachedPos.z.toFixed(1)})` : "") +
         `. Fly higher (a point well above the ground between) or around it, in a leg or two.`
@@ -1469,6 +1487,33 @@ export const MOVE_HINTS: Readonly<Record<string, (point: MovePoint, data: MoveRe
     `or at a snippet's time limit.`,
 };
 
+/** The wire's door as the result carries it: the fields it names, nothing the wire may add. */
+function moveDoor(d: NonNullable<MoveResultData["door"]>): MoveDoor {
+  return { guid: d.guid, entry: d.entry, x: d.x, y: d.y, z: d.z };
+}
+
+/** How a shut door's hint begins (`doorHint`), so a merged tally line can tell it (`mergeHintText`). */
+const DOOR_HINT_HEAD = "a closed door";
+
+/**
+ * A `path_incomplete` at a door the server holds shut (`MoveResult.door`):
+ * the door named, by its name when the client has it (`name`, from the
+ * state cache), and what a player there does. Not the mesh's hint: the
+ * route exists, the door is shut, and neither another route nor unstuck()
+ * is the way through. The guid is said once, in the call that uses it.
+ * Proposed wording, for the operator's approval.
+ */
+export function doorHint(p: MovePoint, d: MoveResultData, name?: string): string {
+  const door = d.door!;
+  const who = name !== undefined && name !== "" ? `${name} (entry ${door.entry})` : `entry ${door.entry}`;
+  const r = d.reachedPos;
+  return (
+    `${DOOR_HINT_HEAD}, ${who}, at (${fmtXY(door)}, z ${door.z.toFixed(1)}) stands across the route to (${fmtXY(p)})` +
+    (r ? `; the walk stops short of it at reachedPos (${fmtXY(r)}, z ${r.z.toFixed(1)})` : "") +
+    `. Open it with interact("${door.guid}"), or find what opens it.`
+  );
+}
+
 /** The move verdicts that took the character where a move ended it: an arrival, a portal, a teleport. */
 const MOVE_SUCCEEDED: ReadonlySet<string> = new Set(["arrived", "transferred", "teleported"]);
 
@@ -1510,9 +1555,12 @@ const UNSTUCK_POINTER = 'With no way out, unstuck() is the game\'s "I\'m stuck".
  * earlier one's: the newer text, still ending on the unstuck() pointer when
  * the earlier one carried it, so the line that holds a stretch's first
  * refusal keeps the sentence the later ones leave off. Wherever lines merge.
+ * Never onto a shut door's (`doorHint`): unstuck() is not the way through one.
  */
 export function mergeHintText(older: string, newer: string): string {
-  return older.includes(UNSTUCK_POINTER) && !newer.includes(UNSTUCK_POINTER) ? `${newer} ${UNSTUCK_POINTER}` : newer;
+  return older.includes(UNSTUCK_POINTER) && !newer.includes(UNSTUCK_POINTER) && !newer.startsWith(DOOR_HINT_HEAD)
+    ? `${newer} ${UNSTUCK_POINTER}`
+    : newer;
 }
 
 /** `text` without the unstuck() pointer: a remembered refusal replayed is a later one of its stretch. */
@@ -2104,6 +2152,8 @@ export type MoveToAsyncResponse =
       readonly status: string;
       /** `path_incomplete` and `drop`: the point the hint names, as `MoveResult.reachedPos`. */
       readonly reachedPos?: Point3;
+      /** `path_incomplete` at a door the server holds shut, as `MoveResult.door`. */
+      readonly door?: MoveDoor;
       readonly hint?: string;
     }
   | { readonly ok: false; readonly status: "dead" | "unknown_target"; readonly hint: string; readonly action?: undefined; readonly moveId?: undefined };
@@ -5648,6 +5698,7 @@ export class WrathClient {
             moveId: ack.moveId,
             status,
             ...(r !== undefined ? { reachedPos: { x: r.x, y: r.y, z: r.z } } : {}),
+            ...(verdict.door !== undefined ? { door: moveDoor(verdict.door) } : {}),
             ...(hint !== undefined ? { hint } : {}),
           };
         }
@@ -5711,6 +5762,12 @@ export class WrathClient {
    */
   private moveRecipe(status: string, point: MovePoint, data: MoveResultData, judged?: DropJudgement): string | undefined {
     if (this.movedDied(status)) return MOVE_DIED_HINT;
+    // A shut door: the door named, and neither the flight note nor the
+    // unstuck() pointer, which are for a route that does not exist; nor does
+    // it open or end a stretch of those refusals.
+    if (status === "path_incomplete" && data.door !== undefined) {
+      return doorHint(point, data, this.state.nearby.get(data.door.guid)?.name?.value);
+    }
     const recipe =
       (status === "target_off_mesh" ? transportDockHint(this.state, point) : undefined) ??
       (status === "drop" && judged !== undefined ? dropRefusalHint(point, data, judged) : undefined) ??
@@ -9256,6 +9313,7 @@ export class WrathClient {
       status,
       ...common,
       ...(reachedPos !== undefined ? { reachedPos } : {}),
+      ...(data.door !== undefined ? { door: moveDoor(data.door) } : {}),
       ...(data.dz !== undefined ? { dz: data.dz } : {}),
       ...(data.surfaceZ !== undefined ? { surfaceZ: data.surfaceZ } : {}),
       ...(nearest !== undefined ? { nearest } : {}),

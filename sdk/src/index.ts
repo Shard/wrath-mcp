@@ -50,6 +50,7 @@ export type {
   RawActionResponse,
   LootOptions,
   LootResult,
+  MoveDoor,
   MovePoint,
   MoveResult,
   MoveTarget,
