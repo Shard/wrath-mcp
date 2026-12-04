@@ -717,6 +717,49 @@ Wire protocol: unchanged, `1`. Every wire change below is an addition.
 
 ### Fixed
 
+- Movement in water is a client's. A swimmer could not go under the
+  surface: a `move_to` to a point below it arrived at the surface (the
+  navmesh's water polygons are the surface, and the walker held every
+  swimmer there), so a dungeon's way in under a lake was out of reach, and
+  a body under the surface was put at it on its next packet. A ground
+  `move_to` with an end under the surface of water deep enough to swim is
+  now swum in straight lines through open water, from the server's liquid
+  read at every 4y and its line of sight: the direct line from water the
+  body is in, else the mesh's route between the surfaces, with the swim
+  straight up first from under the surface and the dive straight down
+  after it to a point below. The body is where the line puts it, pitched
+  along it (`MSG_MOVE_SET_PITCH` where the pitch changes), at swim speed,
+  with the swimming flag; such a segment is no ledge to the drop guard. A
+  line that runs into rock or the bed, or out of the water, refuses the move
+  as `path_incomplete` with `reachedPos` where it is clear and `swim: true`
+  (additive on wire protocol `1`, and on `MoveResult`), and its hint says to
+  swim round in straight legs and that the breath bar runs
+  (`state.self.mirrorTimers`, already served), with neither the flight note
+  nor the unstuck() pointer; a failed route between the surfaces refuses it
+  as the mesh does. Moves at or above the surface are unchanged. Audited as
+  `op: "move_swim"`.
+- A flight that enters water swims, so the server treats the mount as it
+  treats a client's. The character's own flight sent `FLYING` on every
+  packet, in the water too, and never the swim flag, so the core's two
+  water checks never ran (`Player::SetInWater` runs on the swim flag;
+  `Unit::ProcessTerrainStatusUpdate` returns early for a flying unit) and a
+  flying mount carried the character down through a lake. Where the flight's
+  line is in water the module now sends `MSG_MOVE_START_SWIM` with the swim
+  flag and not `FLYING`, and the leg goes on at swim speed; the server then
+  removes the auras that end on entering water (a flying mount's, a flight
+  form's) and can-fly with them, at no fall cost. A line that rises out of
+  the water again flies on while the character can still fly, and otherwise
+  stops at the surface, `interrupted`. A flight that ends in water ends
+  swimming, not `airborne`: before, the stack held such a character as in
+  the air, and refused `dismount` and flew every later move until a relog.
+- `jump` while swimming keeps its refusal; its hint now says a swimmer's
+  jump key swims up, and to `moveTo` a point above instead.
+- A ledge `moveTo` took with force on its own judgement, whose forced walk
+  met another refusal (a climb, a foot under the ground), was told in the
+  first answer's words: it offered `{ force: true }` again and said the drop
+  had been taken. The second refusal is now told in its own words alone.
+- Module changes above syntax-checked against the pinned core, not built or
+  run here; proven by a release.
 - A locked door no longer opens to a character without its key. The core's
   `CMSG_GAMEOBJ_USE` opens a door or presses a button whatever its lock
   (`GameObject::Use`), and accepts an open-hand Opening spell on a lock's

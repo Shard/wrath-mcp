@@ -985,6 +985,13 @@ export const moveResultDataSchema = z.looseObject({
   mover: guidSchema.optional(),
   /** The leg was flown: a flying mover's straight line, judged against the client's own geometry. */
   flight: z.boolean().optional(),
+  /**
+   * `path_incomplete` only: a move to or from a point under the surface of
+   * water was refused at planning because its straight swim line through
+   * open water is clear only as far as `reachedPos`. Absent from a module
+   * that predates it.
+   */
+  swim: z.boolean().optional(),
 });
 export type MoveResultData = z.infer<typeof moveResultDataSchema>;
 
@@ -1023,7 +1030,8 @@ export type SelfMoveData = z.infer<typeof selfMoveDataSchema>;
  * Module-synthesized: the flight state this client holds. `canFly` is the
  * server's word (`SMSG_MOVE_SET_CAN_FLY` / `_UNSET_` for our own guid: a
  * flying mount where flying is allowed, a flight form); `airborne` is our
- * body in the air after a flight that ended there, hovering. Sent when either
+ * body in the air after a flight that ended there, hovering (never in water:
+ * a flight that enters water swims). Sent when either
  * changes, at every new world and in the reattach replay.
  */
 export const flightStateDataSchema = z.looseObject({

@@ -9,7 +9,10 @@
  * `module/test/walk.cpp`: a world stall delays a walk and never ends it. And
  * `module/src/WbCar.h` measures how far a character is from a transport's
  * car, to its model's bounds rather than its anchor, checked by
- * `module/test/car.cpp`.
+ * `module/test/car.cpp`. And `module/src/WbSwim.h` judges a swim through open
+ * water: whether a body swims, whether a point lies under the surface, which
+ * legs a move through water takes and how far a straight swim line is clear,
+ * checked by `module/test/swim.cpp`.
  *
  * The module proper builds only inside an AzerothCore tree, so this is one of
  * the few pieces of it a checkout compiles (module-bounds.test.ts has the
@@ -48,3 +51,5 @@ test.skipIf(compiler === null)("the drop guard's verdict holds: stairs pass, wal
 test.skipIf(compiler === null)("a world stall delays a walk and never ends it: the walker's step is capped inside the drift guard", () => buildAndRun("walk"), 60_000);
 
 test.skipIf(compiler === null)("a transport's range is measured to its car's model bounds: a lift anchored 250y from its deck is in range beside the deck", () => buildAndRun("car"), 60_000);
+
+test.skipIf(compiler === null)("a swim through open water: the core's swim test, the surface hold, the legs a move takes, a line clear to the last sample in the water", () => buildAndRun("swim"), 60_000);

@@ -12,6 +12,7 @@
 #include "WbJson.h"
 #include "WbNav.h"
 #include "WbRoute.h"
+#include "WbSwim.h"
 #include "WbWalk.h"
 
 #include "AccountMgr.h"
@@ -2362,9 +2363,10 @@ namespace WrathBench
             p << int8(-1);          // seat: none (not a vehicle)
         }
         // Pitch: level while swimming along the surface or hovering; a flown
-        // leg's own slope while the walk flies this unit (MoveState::pitch).
+        // leg's or a swim line's own slope while the walk drives this unit
+        // (MoveState::pitch, 0 on the mesh's walk).
         if (swimming || flying)
-            p << float(walkIsThis && s.move.flying ? s.move.pitch : 0.0f);
+            p << float(walkIsThis ? s.move.pitch : 0.0f);
         p << uint32(falling ? fall->timeMs : 0);   // fallTime
         if (falling)
             p << float(fall->zspeed) << float(fall->sinAngle) << float(fall->cosAngle) << float(fall->xyspeed);
@@ -2378,6 +2380,7 @@ namespace WrathBench
         AppendMovementInfo(*p, s, mover, moveFlags, x, y, z, o, transport, fall);
         s.ws->QueuePacket(p);
         s.move.sentO = o;
+        s.move.sentPitch = s.move.pitch;
     }
 
     // The unit this "client" moves, as the server has it (Player::m_mover):
@@ -2501,8 +2504,8 @@ namespace WrathBench
     // swimming, and it is far (a quarter of its height) from the depth that
     // starts the breath timer. GetCollisionHeight includes a mount, so a
     // mounted character wades deeper before it swims, as the core has it.
-    static constexpr float SWIM_DEPTH_FRACTION = 0.75f;
-    static constexpr float SWIM_DEPTH_MARGIN = 0.05f;
+    static constexpr float SWIM_DEPTH_FRACTION = Swim::DEPTH_FRACTION;
+    static constexpr float SWIM_DEPTH_MARGIN = Swim::DEPTH_MARGIN;
     // A walkable surface more than this above the water is a pier, a dock or
     // a bridge, not the water: nobody swims on planks. The mesh's own water
     // polygons lie on the surface within a voxel or two.
@@ -2588,6 +2591,58 @@ namespace WrathBench
         return raised;
     }
 
+    // The server's liquid read at a point, as the swim test reads it
+    // (Map::GetLiquidData at the mover's collision height: ADT and WMO liquid,
+    // any type), for Swim's arithmetic: valid when it found liquid with its
+    // level over its bed. Under the bed, or under the terrain where no WMO
+    // floor is (the grid read answers only for a z at or above the ground,
+    // GridTerrainData::GetLiquidData), it finds none. Over a hole in the
+    // terrain (a lake's drain, the mouth of a tunnel a WMO fills) the grid
+    // read has no ground (GridTerrainData::getHeight answers INVALID_HEIGHT
+    // in a hole) and fills the bed with that: the water is bottomless to it,
+    // and the WMO's own walls and floor are line of sight's to judge
+    // (PlanSwim), so the bed is taken as none. World thread.
+    static Swim::Liquid LiquidAt(Unit* mover, float x, float y, float z)
+    {
+        Swim::Liquid l;
+        Map* map = mover->GetMap();
+        if (!map)
+            return l;
+        LiquidData const liquid = map->GetLiquidData(mover->GetPhaseMask(), x, y, z, mover->GetCollisionHeight(), {});
+        bool const bed = liquid.DepthLevel > INVALID_HEIGHT;
+        l.valid = liquid.Status != LIQUID_MAP_NO_WATER && liquid.Level > INVALID_HEIGHT
+            && (!bed || liquid.Level > liquid.DepthLevel);
+        l.level = liquid.Level;
+        l.bed = bed ? liquid.DepthLevel : Swim::NO_BED;
+        return l;
+    }
+
+    // A straight swim line through open water, judged against what a
+    // client's swimmer meets (Swim::Walk): every Swim::SAMPLE_YARDS the body
+    // must swim in the liquid the server reads there (LiquidAt: so the line
+    // never leaves the water, rises out of it or runs into its bed, and stays
+    // in one body of water from end to end), and nothing solid may stand
+    // between one clear sample and the next at mid-body (Map::isInLineOfSight
+    // over models and game objects, as a flown line is judged). The terrain is
+    // not read beside it: the liquid read already finds none under the
+    // ground, and a dungeon's way in under a lake bed is a WMO's water, under
+    // the terrain but not in it. At most Bounds::kSamplesMax samples, each a
+    // liquid read and a line-of-sight query made while the world waits.
+    static Swim::Line PlanSwim(Unit* mover, WbVec const& from, WbVec const& to)
+    {
+        Map* map = mover->GetMap();
+        float const height = mover->GetCollisionHeight();
+        float const lift = height * 0.5f;
+        float const len = std::sqrt((to.x - from.x) * (to.x - from.x) + (to.y - from.y) * (to.y - from.y)
+            + (to.z - from.z) * (to.z - from.z));
+        return Swim::Walk(from, to, Bounds::Samples(len, Swim::SAMPLE_YARDS), [&](WbVec const& clear, WbVec const& at) {
+            if (!map || !Swim::Swims(LiquidAt(mover, at.x, at.y, at.z), at.z, height))
+                return false;
+            return map->isInLineOfSight(clear.x, clear.y, clear.z + lift, at.x, at.y, at.z + lift,
+                mover->GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS, VMAP::ModelIgnoreFlags::Nothing);
+        });
+    }
+
     // How finely WalkEtaMs classifies a route: one WaterPoseAt per this many
     // yards of polyline (at least one per segment), at the middle of each
     // stretch. TickMover reclassifies every tick, so a stretch's pace can be
@@ -2630,8 +2685,10 @@ namespace WrathBench
     // a slow is in the estimate as it is in the walk's first step; a speed
     // that changes mid-walk is not. `dry` skips the water test for a route the
     // walker never swims (a transport leg: PlaceMover gives a deck no water).
-    // Segment lengths are 3D, as `pathLength`. World thread.
-    static WalkEta WalkEtaMs(Unit* mover, std::vector<WbVec> const& points, bool dry)
+    // A straight swim line (`swimSegs`, ResolveWater) is swum whole, never a
+    // fall however steep. Segment lengths are 3D, as `pathLength`. World thread.
+    static WalkEta WalkEtaMs(Unit* mover, std::vector<WbVec> const& points, bool dry,
+        std::vector<uint8_t> const* swimSegs = nullptr)
     {
         WalkEta eta;
         float const run = mover->GetSpeed(MOVE_RUN);
@@ -2647,6 +2704,12 @@ namespace WrathBench
             float const len = std::sqrt(sx * sx + sy * sy + sz * sz);
             if (len <= 0.0001f)
                 continue;
+            if (swimSegs && i - 1 < swimSegs->size() && (*swimSegs)[i - 1])
+            {
+                seconds += len / swim;
+                eta.swimYards += len;
+                continue;
+            }
             // A ledge in a dispatched route is a forced fall (an unforced one
             // is refused at planning): timed as TickMover times it.
             float dz = 0.0f;
@@ -3231,11 +3294,21 @@ namespace WrathBench
     // missing tile inside NORMAL|NOT_USING_PATH; the endpoint check is 2D so
     // that a stale z in the request is the mesh's problem (meshZ), not the
     // agent's.
-    Manager::PathResolve Manager::ResolvePathAt(Unit* mover, float x, float y, float z, float reqZ, bool force)
+    Manager::PathResolve Manager::ResolvePathAt(Unit* mover, float x, float y, float z, float reqZ, bool force,
+        WbVec const* from)
     {
         PathResolve r;
+        // Where the route starts: the mover's own position, or `from` (the
+        // surface over a body under water, ResolveWater), which every read of
+        // the start below takes instead.
+        WbVec const origin = from ? *from : WbVec{ mover->GetPositionX(), mover->GetPositionY(), mover->GetPositionZ() };
+        if (from)
+        {
+            r.hasFrom = true;
+            r.from = origin;
+        }
         dtNavMesh const* navMesh = mover->GetMap()->GetMapCollisionData().GetMMapData().GetNavMesh();
-        if (!HaveNavTile(navMesh, mover->GetPositionX(), mover->GetPositionY(), mover->GetPositionZ())
+        if (!HaveNavTile(navMesh, origin.x, origin.y, origin.z)
             || !HaveNavTile(navMesh, x, y, z))
         {
             r.status = "no_mesh";
@@ -3249,10 +3322,10 @@ namespace WrathBench
         // mesh-bound; only the pathfinder is). A path from the character to
         // itself is NORMAL exactly when the start is on the mesh; the core
         // does not otherwise say which end of a failed path was off it.
-        float sx = mover->GetPositionX(), sy = mover->GetPositionY(), sz = mover->GetPositionZ();
+        float sx = origin.x, sy = origin.y, sz = origin.z;
         {
             PathGenerator probe(mover);
-            probe.CalculatePath(sx, sy, sz, false);
+            probe.CalculatePath(sx, sy, sz, sx, sy, sz, false);
             if (probe.GetPathType() & (PATHFIND_NOT_USING_PATH | PATHFIND_FARFROMPOLY_START))
             {
                 WbVec near;
@@ -3494,7 +3567,7 @@ namespace WrathBench
             else
             {
                 r.hasReached = true;
-                r.reachedX = mover->GetPositionX(); r.reachedY = mover->GetPositionY(); r.reachedZ = mover->GetPositionZ();
+                r.reachedX = origin.x; r.reachedY = origin.y; r.reachedZ = origin.z;
                 partial.push_back({sx, sy, sz});
             }
             // Neither the core's path nor the subdivision reached the end:
@@ -3571,7 +3644,8 @@ namespace WrathBench
         if (r.hasStartLevel && !r.points.empty())
             r.points.front() = { r.levelFromX, r.levelFromY, r.levelFromZ };
         if (r.hasSnap)
-            r.points.insert(r.points.begin(), { mover->GetPositionX(), mover->GetPositionY(), mover->GetPositionZ() });
+            r.points.insert(r.points.begin(), r.hasFrom ? r.from
+                : WbVec{ mover->GetPositionX(), mover->GetPositionY(), mover->GetPositionZ() });
         // Points in water deep enough to swim are judged and walked at its
         // surface (OntoWater); the end's z as the core settled it is still
         // what meshZ compares with the request, below.
@@ -4251,7 +4325,8 @@ namespace WrathBench
     // between. A target the mesh rejects at every one of those heights is
     // still `target_off_mesh`; `meshZ` is always relative to the z the agent
     // asked for.
-    Manager::PathResolve Manager::ResolvePath(Unit* mover, float x, float y, float z, bool unitTarget, bool* usedGroundZ, float* groundZOut, bool force, bool* usedMeshZ)
+    Manager::PathResolve Manager::ResolvePath(Unit* mover, float x, float y, float z, bool unitTarget, bool* usedGroundZ, float* groundZOut, bool force, bool* usedMeshZ,
+        WbVec const* from)
     {
         if (usedGroundZ) *usedGroundZ = false;
         if (usedMeshZ) *usedMeshZ = false;
@@ -4297,7 +4372,7 @@ namespace WrathBench
             if (MeshLevelsAt(mover, x, y, z, &level) != 1 || level <= z + 0.5f
                 || (haveGround && std::fabs(level - groundZ) <= 0.5f))
                 return withNearest(r);
-            PathResolve r3 = ResolvePathAt(mover, x, y, level, z, force);
+            PathResolve r3 = ResolvePathAt(mover, x, y, level, z, force, from);
             if (isTargetOffMesh(r3))
                 return withNearest(r);
             if (usedMeshZ) *usedMeshZ = true;
@@ -4307,7 +4382,7 @@ namespace WrathBench
 
         if (unitTarget && haveGround)
         {
-            PathResolve r = ResolvePathAt(mover, x, y, groundZ, z, force);
+            PathResolve r = ResolvePathAt(mover, x, y, groundZ, z, force, from);
             if (!r.status)
             {
                 if (usedGroundZ) *usedGroundZ = true;
@@ -4316,7 +4391,7 @@ namespace WrathBench
             // The ground reading is a planning hint for the unit's z, not a
             // verdict over it: when the mesh refuses the route to the ground
             // it read and routes the z asked for, the walk is that route.
-            PathResolve atZ = ResolvePathAt(mover, x, y, z, z, force);
+            PathResolve atZ = ResolvePathAt(mover, x, y, z, z, force, from);
             if (!atZ.status)
             {
                 if (groundZOut) *groundZOut = z;
@@ -4329,10 +4404,10 @@ namespace WrathBench
             }
             return meshLevel(std::move(atZ));
         }
-        PathResolve r = ResolvePathAt(mover, x, y, z, z, force);
+        PathResolve r = ResolvePathAt(mover, x, y, z, z, force, from);
         if (isTargetOffMesh(r) && haveGround)
         {
-            PathResolve r2 = ResolvePathAt(mover, x, y, groundZ, z, force);
+            PathResolve r2 = ResolvePathAt(mover, x, y, groundZ, z, force, from);
             if (!isTargetOffMesh(r2))
             {
                 if (usedGroundZ) *usedGroundZ = true;
@@ -4340,6 +4415,123 @@ namespace WrathBench
             }
         }
         return meshLevel(r);
+    }
+
+    // A ground move with an end under the surface of water deep enough to
+    // swim (PROTOCOL.md, move_to "Swimming"): the client's swimmer goes
+    // where it points, up and down as well as across, and the server takes
+    // whatever position its packets carry while the swim flag is on. The
+    // mesh does not cover it (its water polygons are the surface), so a
+    // point under the surface is swum to in straight lines through open
+    // water, each judged as PlanSwim judges it:
+    //  - from where the body swims, the line to the point (or to the surface
+    //    over it, for a point at or near the surface) when it is clear;
+    //  - else the mesh's own route between the surface over the start and
+    //    the surface over the point, with the swim straight up to the
+    //    surface first when the body is under it, and the dive straight down
+    //    from the route's end at the surface after it when the point is
+    //    under it.
+    // A line that is not clear refuses the move as path_incomplete, `swim`,
+    // with how far it is clear (the direct line's when it was tried, as the
+    // one aimed at the point); a mesh route that fails refuses it as the
+    // mesh does, with its own status and fields. Nothing moves on a refusal. Only the
+    // character's own walk (the caller's to ensure): a vehicle or a
+    // possessed unit walks or flies by its own flags. World thread.
+    bool Manager::ResolveWater(Unit* mover, float x, float y, float z, bool force, PathResolve& out, Json::Writer& a)
+    {
+        float const height = mover->GetCollisionHeight();
+        WbVec const start{ mover->GetPositionX(), mover->GetPositionY(), mover->GetPositionZ() };
+        WbVec const target{ x, y, z };
+        Swim::Liquid const atStart = LiquidAt(mover, start.x, start.y, start.z);
+        Swim::Liquid const atTarget = LiquidAt(mover, x, y, z);
+        Swim::Facts f;
+        f.startSwims = Swim::Swims(atStart, start.z, height);
+        f.startBelow = Swim::Below(atStart, start.z, height);
+        f.targetBelow = Swim::Below(atTarget, z, height);
+        f.targetSwims = Swim::Deep(atTarget, height) && z <= atTarget.level + SWIM_SURFACE_TOLERANCE;
+        Swim::Plan const plan = Swim::Choose(f);
+        if (!plan.water)
+            return false;
+        a.Add("startBelow", f.startBelow).Add("targetBelow", f.targetBelow).Add("startSwims", f.startSwims)
+            .Add("targetSwims", f.targetSwims).Add("collisionHeight", (double)height);
+
+        auto refuse = [&](Swim::Line const& line, char const* leg) {
+            out = PathResolve{};
+            out.status = "path_incomplete";
+            out.swim = true;
+            out.hasReached = true;
+            out.reachedX = line.reached.x; out.reachedY = line.reached.y; out.reachedZ = line.reached.z;
+            out.points = { start, line.reached };
+            a.Add("outcome", "refused").Add("leg", leg).Add("judged", line.judged)
+                .Raw("reached", Json::Writer().Add("x", (double)line.reached.x).Add("y", (double)line.reached.y)
+                    .Add("z", (double)line.reached.z).Str());
+            return true;
+        };
+
+        // The straight line from where the body swims.
+        Swim::Line direct;
+        bool triedDirect = false;
+        if (plan.direct)
+        {
+            WbVec const to = f.targetBelow ? target : WbVec{ x, y, std::min(z, Swim::HoldZ(atTarget, height)) };
+            direct = PlanSwim(mover, start, to);
+            triedDirect = true;
+            if (direct.clear)
+            {
+                out = PathResolve{};
+                out.points = { start, to };
+                out.swimSegs = { 1 };
+                a.Add("outcome", "ok").Add("leg", "direct").Add("judged", direct.judged);
+                return true;
+            }
+        }
+
+        // Up to the surface over the start.
+        WbVec up = start;
+        if (plan.ascend)
+        {
+            up.z = Swim::HoldZ(atStart, height);
+            Swim::Line const rise = PlanSwim(mover, start, up);
+            if (!rise.clear)
+                return triedDirect ? refuse(direct, "direct") : refuse(rise, "ascend");
+        }
+
+        // The mesh between the surfaces: to the surface over the point when
+        // it is under it, else to the point itself.
+        bool usedGroundZ = false, usedMeshZ = false;
+        float groundZ = z;
+        PathResolve r = ResolvePath(mover, x, y, plan.dive ? atTarget.level : z, false, &usedGroundZ, &groundZ, force,
+            &usedMeshZ, plan.ascend ? &up : nullptr);
+        if (r.status)
+        {
+            out = std::move(r);
+            a.Add("outcome", "mesh").Add("status", out.status);
+            return true;
+        }
+        if (plan.ascend)
+            r.points.insert(r.points.begin(), start);
+        r.swimSegs.assign(r.points.size() - 1, 0);
+        if (plan.ascend)
+            r.swimSegs.front() = 1;
+
+        // Down from the route's end at the surface.
+        if (plan.dive)
+        {
+            WbVec& end = r.points.back();
+            Swim::Liquid const atEnd = LiquidAt(mover, end.x, end.y, end.z);
+            WbVec const hold{ end.x, end.y, Swim::Deep(atEnd, height) ? Swim::HoldZ(atEnd, height) : end.z };
+            Swim::Line const dive = PlanSwim(mover, hold, target);
+            if (!dive.clear)
+                return refuse(dive, "dive");
+            end.z = hold.z;
+            r.points.push_back(target);
+            r.swimSegs.push_back(1);
+            r.hasMeshZ = false; // the walk ends at the z asked for
+        }
+        out = std::move(r);
+        a.Add("outcome", "ok").Add("leg", plan.ascend ? (plan.dive ? "ascend_mesh_dive" : "ascend_mesh") : "mesh_dive")
+            .Add("pointCount", (uint64_t)out.points.size());
+        return true;
     }
 
     void Manager::FinishMove(BenchSession& s, char const* status)
@@ -4373,6 +4565,9 @@ namespace WrathBench
             w.Add("flight", true);
         m.moverGuid = 0;
         m.flying = false;
+        m.swimSegs.clear();
+        m.surfaced = false;
+        m.pitch = 0.0f;
         // `pos` always: a driven unit gone from the map by the verdict (a
         // possession recalled, a ride's end despawning the mount, the session
         // gone) leaves the walker's own last point, the client's last word on
@@ -4684,7 +4879,16 @@ namespace WrathBench
             else
             {
                 bool usedGroundZ = false, usedMeshZ = false; float groundZ = z;
-                r = ResolvePath(mover, x, y, z, !guid.empty(), &usedGroundZ, &groundZ, force, &usedMeshZ);
+                // Water under its surface at either end is swum to in
+                // straight lines (ResolveWater); everything else is the
+                // mesh's route, swum at the surface where it crosses water.
+                // The character's own walk only.
+                Json::Writer swimAudit;
+                swimAudit.Add("op", "move_swim").Add("moveId", moveId);
+                if (mover == player && ResolveWater(mover, x, y, z, force, r, swimAudit))
+                    Audit(*s, "action", swimAudit.Str());
+                else
+                    r = ResolvePath(mover, x, y, z, !guid.empty(), &usedGroundZ, &groundZ, force, &usedMeshZ);
                 if (usedGroundZ)
                     Audit(*s, "action", Json::Writer().Add("op", "move_ground_z").Add("moveId", moveId)
                         .Add("unitTarget", !guid.empty()).Add("z", (double)z).Add("groundZ", (double)groundZ).Str());
@@ -4793,6 +4997,8 @@ namespace WrathBench
                         r.hasMeshZ = false;
                         r.points.resize(hit.seg + 1);
                         r.points.push_back(stop);
+                        if (r.swimSegs.size() > hit.seg + 1)
+                            r.swimSegs.resize(hit.seg + 1);
                     }
                     if (doorsNear)
                     {
@@ -4833,6 +5039,8 @@ namespace WrathBench
             addMover(w);
             if (flying)
                 w.Add("flight", true);
+            if (r.swim)
+                w.Add("swim", true);
             w.Raw("pos", PosJson(mover->GetPositionX(), mover->GetPositionY(), mover->GetPositionZ(), mover->GetOrientation()));
             if (r.hasReached)
                 w.Raw("reachedPos", Json::Writer().Add("x", (double)r.reachedX).Add("y", (double)r.reachedY).Add("z", (double)r.reachedZ).Str());
@@ -4875,6 +5083,10 @@ namespace WrathBench
         int64_t now = NowMs();
         m.points.clear();
         m.points = pts;
+        // Which segments are straight swims (ResolveWater), one flag each.
+        m.swimSegs = r.swimSegs;
+        m.swimSegs.resize(m.points.size() - 1, 0);
+        m.surfaced = false;
         // The route's length as walked, so a caller can judge the walk by the
         // route rather than the straight line (a mine's tunnels are three
         // times it): on every progress event and on the verdict.
@@ -4888,7 +5100,7 @@ namespace WrathBench
         // liquid query per ETA_SAMPLE_YARDS of route, on this thread.
         {
             auto const t0 = std::chrono::steady_clock::now();
-            WalkEta const eta = flying ? FlightEtaMs(mover, m.points) : WalkEtaMs(mover, m.points, transportLeg);
+            WalkEta const eta = flying ? FlightEtaMs(mover, m.points) : WalkEtaMs(mover, m.points, transportLeg, &m.swimSegs);
             int64_t const costUs = std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::steady_clock::now() - t0).count();
             m.etaMs = eta.ms;
@@ -4924,9 +5136,11 @@ namespace WrathBench
         // Where the body starts, from the server's record of the last swim
         // flag sent: a character idling in water starts swimming, and one the
         // world moved in or out of water since (a teleport, a knockback)
-        // sends the transition first, as a client's physics would. A flight
-        // has no water.
-        m.swimming = !flying && mover->IsInWater();
+        // sends the transition first, as a client's physics would. The
+        // character's own flight does the same (it swims where its line is
+        // in water, PlaceMover); a flying vehicle or possessed unit has no
+        // water.
+        m.swimming = (!flying || mover == player) && mover->IsInWater();
         PlaceMover(*s, mover, m.curX, m.curY, m.curZ, MOVEMENTFLAG_NONE, now);
 
         // The character's own flight leaves the ground the way a client's
@@ -4935,8 +5149,9 @@ namespace WrathBench
         // Every flight opcode goes to the same handler as a run
         // (HandleMovementOpcodes, Opcodes.cpp 0x359), so the server takes the
         // body's flags and position from it as from any packet. A body
-        // already in the air (a flight that ended there) only sets off.
-        if (flying && mover == player && !s->airborne.exchange(true))
+        // already in the air (a flight that ended there) only sets off, and
+        // one in the water swims until its line leaves it (PlaceMover).
+        if (flying && mover == player && !m.swimming && !s->airborne.exchange(true))
         {
             SendMovePacket(*s, mover, MSG_MOVE_START_ASCEND, MOVEMENTFLAG_ASCENDING, m.curX, m.curY, m.curZ, m.curO);
             Audit(*s, "action", Json::Writer().Add("op", "move_pkt").Add("opcode", "MSG_MOVE_START_ASCEND")
@@ -6904,14 +7119,38 @@ namespace WrathBench
     // carries no mounted-speed bonus (Unit::UpdateSpeed). Not on a transport
     // (no water on a deck), and nothing while a forced ledge is being fallen:
     // no packet goes out mid-fall, and the landing decides.
+    //
+    // On a straight swim line (MoveState::swimSegs, ResolveWater) the body is
+    // where the line puts it, under the surface as deep as the line goes but
+    // never above the surface hold, swimming throughout, pitched along the
+    // line as a client points its swimmer; on the mesh's walk the pitch is
+    // level. The character's own flight is placed by PlaceFlyer.
     void Manager::PlaceMover(BenchSession& s, Unit* mover, float x, float y, float meshZ, uint32 moveFlags, int64_t nowMs)
     {
         MoveState& m = s.move;
         m.curX = x; m.curY = y; m.curZ = meshZ;
-        if (m.inFall || m.flying)
-            return; // a flight has no water: the body is where the line puts it
+        if (m.inFall)
+            return;
+        if (m.flying)
+        {
+            // A flying vehicle or possessed unit has no water: the body is
+            // where the line puts it.
+            if (!m.moverGuid)
+                PlaceFlyer(s, mover, moveFlags, nowMs);
+            return;
+        }
         Transport* transport = TransportUnder(s, mover, x, y, meshZ);
-        WaterPose const pose = transport ? WaterPose{false, meshZ} : WaterPoseAt(mover, x, y, meshZ);
+        WaterPose pose = transport ? WaterPose{false, meshZ} : WaterPoseAt(mover, x, y, meshZ);
+        size_t const seg = m.points.size() >= 2 ? std::min(m.seg, m.points.size() - 2) : 0;
+        bool const line = !transport && seg < m.swimSegs.size() && m.swimSegs[seg] != 0;
+        if (line)
+        {
+            pose.z = pose.swimming ? std::min(meshZ, pose.z) : meshZ;
+            pose.swimming = true;
+            m.pitch = Swim::Pitch(m.points[seg], m.points[seg + 1]);
+        }
+        else
+            m.pitch = 0.0f;
         m.curZ = pose.z;
         if (pose.swimming == m.swimming)
             return;
@@ -6924,6 +7163,61 @@ namespace WrathBench
             .Add("moveId", m.moveId).Add("cause", "water").Add("meshZ", (double)meshZ)
             .Add("collisionHeight", (double)mover->GetCollisionHeight())
             .Raw("pos", PosJson(m.curX, m.curY, m.curZ, m.curO)).Str());
+    }
+
+    // The character's own flight over a point of its line (m.curX/Y/Z), and
+    // the water it meets there. A client's flyer that enters water swims: its
+    // packets carry MOVEMENTFLAG_SWIMMING, not FLYING (a body is in the
+    // water or in the air, never both), from MSG_MOVE_START_SWIM on, and it
+    // goes on along the line at its swim speed (TickMover). The server then
+    // does to it what it does to a client's swimmer: Player::SetInWater, on
+    // the flag (ProcessMovementInfo), and the terrain-status update, once no
+    // FLYING stops it reading the water (Unit::ProcessTerrainStatusUpdate
+    // returns early for a flying unit), remove the auras whose spells end on
+    // entering water — a flying mount's and a flight form's among them — and
+    // can-fly with them, which then costs no fall: the body is not in the air
+    // (airborne is cleared first, so the ack owes none, AnswerMoveFlag). The
+    // breath timer is the server's own reading of the body's depth, flag or
+    // none. Where the line rises out of the water again the body flies on
+    // with MSG_MOVE_STOP_SWIM when it can still fly; a swimmer that cannot
+    // stays at the surface, and the walk ends there (`surfaced`, TickMover).
+    void Manager::PlaceFlyer(BenchSession& s, Unit* mover, uint32 moveFlags, int64_t nowMs)
+    {
+        MoveState& m = s.move;
+        float const height = mover->GetCollisionHeight();
+        Swim::Liquid const l = LiquidAt(mover, m.curX, m.curY, m.curZ);
+        bool const inWater = Swim::Swims(l, m.curZ, height);
+        if (inWater == m.swimming)
+            return;
+        char const* opcode = nullptr;
+        if (inWater)
+        {
+            s.airborne.store(false);
+            m.swimming = true;
+            SendMovePacket(s, mover, MSG_MOVE_START_SWIM, moveFlags, m.curX, m.curY, m.curZ, m.curO);
+            opcode = "MSG_MOVE_START_SWIM";
+        }
+        else if (s.stateMoveFlags.load() & MOVEMENTFLAG_CAN_FLY)
+        {
+            m.swimming = false;
+            s.airborne.store(true);
+            SendMovePacket(s, mover, MSG_MOVE_STOP_SWIM, moveFlags, m.curX, m.curY, m.curZ, m.curO);
+            opcode = "MSG_MOVE_STOP_SWIM";
+        }
+        else
+        {
+            if (l.valid && Swim::Deep(l, height))
+                m.curZ = Swim::HoldZ(l, height);
+            m.surfaced = true;
+            Audit(s, "action", Json::Writer().Add("op", "move_flight_water").Add("moveId", m.moveId)
+                .Add("surfaced", true).Raw("pos", PosJson(m.curX, m.curY, m.curZ, m.curO)).Str());
+            return;
+        }
+        m.lastPacketMs = nowMs;
+        Audit(s, "action", Json::Writer().Add("op", "move_pkt").Add("opcode", opcode)
+            .Add("moveId", m.moveId).Add("cause", "flight_water").Add("collisionHeight", (double)height)
+            .Raw("pos", PosJson(m.curX, m.curY, m.curZ, m.curO)).Str());
+        NoteFlightState(s);
     }
 
     // A heading change the walker reports as a turn (TickMover): about 3
@@ -7011,8 +7305,10 @@ namespace WrathBench
 
         // The character's own flight, its can-fly taken away mid-air (the
         // tap cleared airborne and owes the fall, AnswerMoveFlag): the flight
-        // stops where it is and TickArcs flies the fall from there.
-        if (m.flying && !m.moverGuid && !m.stopping && !s.airborne.load())
+        // stops where it is and TickArcs flies the fall from there. Not once
+        // the flight has entered water: the body swims on (PlaceFlyer), and
+        // the server taking its mount there is what the water does.
+        if (m.flying && !m.moverGuid && !m.stopping && !m.swimming && !s.airborne.load())
         {
             // From the walker's point, which the can-fly ack carried: the
             // server's is the last heartbeat's, up to a heartbeat behind.
@@ -7041,7 +7337,10 @@ namespace WrathBench
             // back by its length: the server had no update in it to apply
             // the stop.
             m.stopDeadlineMs += Walk::StallMs(elapsedMs);
-            if (mover->GetExactDist2d(m.destX, m.destY) < 2.5f)
+            // In 3D when the route ends on a swim line: a dive or a swim up
+            // ends where x,y may never have changed.
+            bool const swimEnd = !m.swimSegs.empty() && m.swimSegs.back() != 0;
+            if (swimEnd ? mover->GetExactDist(m.destX, m.destY, m.destZ) < 2.5f : mover->GetExactDist2d(m.destX, m.destY) < 2.5f)
                 FinishMove(s, m.doorStop ? "path_incomplete" : "arrived");
             else if (nowMs > m.stopDeadlineMs)
                 FinishMove(s, "interrupted");
@@ -7079,9 +7378,10 @@ namespace WrathBench
         // speed while swimming (base 4.72y/s, swim-speed auras included, no
         // mount bonus), run speed otherwise (wading included), as a client.
         // A flying mover at its flight speed (the server's MOVE_FLIGHT, or
-        // its run speed when it has none: FlightEtaMs reads the same).
-        float pace = mover->GetSpeed(m.flying ? MOVE_FLIGHT : (m.swimming ? MOVE_SWIM : MOVE_RUN));
-        if (m.flying && !(pace > 0.01f))
+        // its run speed when it has none: FlightEtaMs reads the same), and at
+        // its swim speed once its line is in water (PlaceFlyer).
+        float pace = mover->GetSpeed(m.swimming ? MOVE_SWIM : (m.flying ? MOVE_FLIGHT : MOVE_RUN));
+        if (m.flying && !m.swimming && !(pace > 0.01f))
             pace = mover->GetSpeed(MOVE_RUN);
         float advance = pace * float(dt) / 1000.0f;
         while (m.seg + 1 < m.points.size())
@@ -7117,8 +7417,10 @@ namespace WrathBench
             // (Player::HandleFall) exactly as it would a client's. A climb is
             // refused forced or not: no client walks up a ledge. So is a
             // step whose foot lies under the ground (FootUnderSurface): no
-            // client falls through terrain.
-            if (!m.flying && m.segDone <= 0.0f)
+            // client falls through terrain. A straight swim line is no ledge
+            // however steep: a swimmer dives and rises (ResolveWater).
+            bool const swimLine = m.seg < m.swimSegs.size() && m.swimSegs[m.seg] != 0;
+            if (!m.flying && !swimLine && m.segDone <= 0.0f)
             {
                 float dz = 0.0f;
                 if (IsDropSegment(a, b, &dz))
@@ -7221,6 +7523,7 @@ namespace WrathBench
                         WbVec const stop = DoorStandOff(here, b, best);
                         m.points.resize(m.seg + 1);
                         m.points.push_back(stop);
+                        m.swimSegs.resize(m.seg + 1, 0);
                         m.destX = stop.x; m.destY = stop.y; m.destZ = stop.z;
                         m.doorStop = true;
                         m.door = DoorRecOf(shut);
@@ -7310,7 +7613,12 @@ namespace WrathBench
             // FLYING. Anywhere else, water included, the body stays in the
             // air (airborne) and hovers there, FLYING on every packet, until
             // the next flight or a lost can-fly lets it fall.
-            if (m.flying && !m.moverGuid)
+            // A flight that ends in the water ends swimming: the body is in
+            // the water, not in the air (PlaceFlyer cleared airborne).
+            if (m.flying && !m.moverGuid && m.swimming)
+                Audit(s, "action", Json::Writer().Add("op", "move_flight_end").Add("moveId", m.moveId)
+                    .Add("landed", false).Add("swimming", true).Str());
+            else if (m.flying && !m.moverGuid)
             {
                 float ground = INVALID_HEIGHT;
                 bool const lands = FlightEndLands(mover, m.destX, m.destY, m.destZ, &ground);
@@ -7335,6 +7643,17 @@ namespace WrathBench
         // The body over the point just reached: under the surface or on the
         // bed in water, with the swim transition when it changes.
         PlaceMover(s, mover, m.curX, m.curY, m.curZ, MOVEMENTFLAG_FORWARD, nowMs);
+        // A flight swum since it entered water that met the surface with no
+        // can-fly left to rise on (PlaceFlyer): a swimmer stays in the water,
+        // so the walk stops there, `interrupted`.
+        if (m.surfaced)
+        {
+            SendMovePacket(s, mover, MSG_MOVE_STOP, MOVEMENTFLAG_NONE, m.curX, m.curY, m.curZ, m.curO);
+            Audit(s, "action", Json::Writer().Add("op", "move_pkt").Add("opcode", "MSG_MOVE_STOP")
+                .Add("moveId", m.moveId).Add("cause", "surfaced").Raw("pos", PosJson(m.curX, m.curY, m.curZ, m.curO)).Str());
+            FinishMove(s, "interrupted");
+            return;
+        }
 
         // Heartbeat cadence, as a real client: ~500ms. Before each heartbeat,
         // verify the server actually applied the previous packets; a large gap
@@ -7390,6 +7709,24 @@ namespace WrathBench
             m.lastPacketMs = nowMs;
             Audit(s, "action", Json::Writer().Add("op", "move_pkt").Add("opcode", "MSG_MOVE_SET_FACING")
                 .Add("moveId", m.moveId).Add("cause", "turn")
+                .Raw("pos", PosJson(m.curX, m.curY, m.curZ, m.curO)).Str());
+        }
+
+        // A change of pitch while swimming (a swim line's slope after a level
+        // stretch, or the other way), reported when it happens as a client
+        // reports its own: MSG_MOVE_SET_PITCH (HandleMovementOpcodes) where
+        // the body is, still swimming forward, with the new pitch. Against
+        // the pitch last sent, at the turn report's threshold; a flight's
+        // pitch is its line's from the start and never changes.
+        if (!m.inFall && m.swimming && std::fabs(m.pitch - m.sentPitch) > TURN_REPORT_RADIANS)
+        {
+            if (drifted())
+                return;
+            SendMovePacket(s, mover, MSG_MOVE_SET_PITCH, MOVEMENTFLAG_FORWARD, m.curX, m.curY, m.curZ, m.curO,
+                TransportUnder(s, mover, m.curX, m.curY, m.curZ));
+            m.lastPacketMs = nowMs;
+            Audit(s, "action", Json::Writer().Add("op", "move_pkt").Add("opcode", "MSG_MOVE_SET_PITCH")
+                .Add("moveId", m.moveId).Add("pitch", (double)m.pitch)
                 .Raw("pos", PosJson(m.curX, m.curY, m.curZ, m.curO)).Str());
         }
 

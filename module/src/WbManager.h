@@ -175,8 +175,11 @@ namespace WrathBench
         bool swimming{false};       // the "client" is swimming: packets carry MOVEMENTFLAG_SWIMMING, pace is swim speed
         float sentO{0};             // orientation of the last movement packet sent (SendMovePacket): what the server and observers hold
         uint64_t moverGuid{0};      // the unit this walk drives when it is not the character (a vehicle, a possessed unit); 0 for the character
-        bool flying{false};         // a straight flown leg: flight speed, no water, no ledges; areatriggers only for the character's own
-        float pitch{0};             // a flown leg's pitch, the line's own slope (radians, up positive)
+        bool flying{false};         // a straight flown leg: flight speed, no ledges, swum at swim speed where it is in water; areatriggers only for the character's own
+        float pitch{0};             // the pitch the packets carry: a flown leg's or a swim line's own slope (radians, up positive), else 0
+        float sentPitch{0};         // the pitch of the last movement packet sent during the walk (SendMovePacket)
+        std::vector<uint8_t> swimSegs; // per segment of `points`: 1 for a straight swim through open water (the body at the line's z, never above the surface hold), else the mesh's walk
+        bool surfaced{false};       // the character's own flight, swum since it entered water, met the surface with no can-fly to rise on: the walk ends there
         size_t doorSeg{SIZE_MAX};   // the segment `doors` was gathered for (TickMover)
         std::vector<uint64_t> doors; // ... the doors whose model bounds its body line crosses, open or shut, by guid
         bool doorStop{false};       // a door shut across the walk: the route ends short of it and the verdict is `path_incomplete`
@@ -617,6 +620,15 @@ namespace WrathBench
             uint32 longPolys{0};
             bool hasDoor{false};         // path_incomplete: a door the server holds shut stands across the route (door)
             DoorStopRec door;
+            // A move through water under its surface (ResolveWater): per
+            // segment of `points`, 1 for a straight swim line (MoveState::
+            // swimSegs); `swim` on the verdict when such a line is not clear.
+            std::vector<uint8_t> swimSegs;
+            bool swim{false};
+            // The route is planned from `from` rather than the mover's own
+            // position (the surface over a body under water: ResolveWater).
+            bool hasFrom{false};
+            WbVec from;
             bool nearestSearched{false}; // target_off_mesh: the bounded search for mesh near the target ran
             bool hasNearest{false};      // ... and found a point (nearestX/Y/Z)
             float nearestX{0}, nearestY{0}, nearestZ{0};
@@ -658,7 +670,10 @@ namespace WrathBench
         };
         // One pass of the cause ladder at x,y,z; reqZ is the z the agent asked
         // for (meshZ is reported relative to it).
-        PathResolve ResolvePathAt(Unit* mover, float x, float y, float z, float reqZ, bool force = false);
+        // `from`, when given, is where the route starts instead of the mover's
+        // own position (ResolveWater: the surface over a body under water).
+        PathResolve ResolvePathAt(Unit* mover, float x, float y, float z, float reqZ, bool force = false,
+            WbVec const* from = nullptr);
         // The tail of the cause ladder over a resolved polyline, the mesh's own
         // route and a steep re-plan alike: the endpoint lift, the start-snap leg,
         // the drop guard and meshZ. `refusing`, when given, collects every
@@ -686,7 +701,16 @@ namespace WrathBench
         // mesh's walkable level over x,y when it is the column's only one
         // (`usedMeshZ`, with the level in `groundZOut`).
         PathResolve ResolvePath(Unit* mover, float x, float y, float z, bool unitTarget,
-            bool* usedGroundZ = nullptr, float* groundZOut = nullptr, bool force = false, bool* usedMeshZ = nullptr);
+            bool* usedGroundZ = nullptr, float* groundZOut = nullptr, bool force = false, bool* usedMeshZ = nullptr,
+            WbVec const* from = nullptr);
+        // A ground move with either end under the surface of water deep
+        // enough to swim (Swim::Choose): the straight swim line from where the
+        // body is, else the mesh's route between the surface over the start
+        // and the surface over the point, with the straight swim up and the
+        // straight dive at its ends. False, `out` untouched, when neither end
+        // is under the surface: the mesh's route (ResolvePath) is the move.
+        // The audit row (op: move_swim) is written into `audit`.
+        bool ResolveWater(Unit* mover, float x, float y, float z, bool force, PathResolve& out, Json::Writer& audit);
 
         // AreaTrigger.dbc as the client ships it: the
         // module reads the DBC from the server data volume so the mover can
@@ -770,6 +794,10 @@ namespace WrathBench
         // whose walkable surface is meshZ (m.curX/Y/Z), entering or leaving
         // the water with MSG_MOVE_START_SWIM / MSG_MOVE_STOP_SWIM. World thread.
         void PlaceMover(BenchSession& s, Unit* mover, float x, float y, float meshZ, uint32 moveFlags, int64_t nowMs);
+        // The character's own flight over m.curX/Y/Z: into water it swims
+        // (MSG_MOVE_START_SWIM, airborne cleared), out of it it flies on
+        // (MSG_MOVE_STOP_SWIM) or, unable to, ends at the surface (`surfaced`).
+        void PlaceFlyer(BenchSession& s, Unit* mover, uint32 moveFlags, int64_t nowMs);
         // The character when no move_to is driving it (world thread only): a
         // taxi landing is dropped to the ground the way a client's physics
         // drops it, and the live position is tested against the areatrigger
