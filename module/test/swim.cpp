@@ -106,7 +106,77 @@ static void Plans()
     p = Swim::Choose({ true, true, false, true });
     Check(p.water && p.direct && p.ascend && !p.dive, "under water to the surface: the straight line, else up and across");
     p = Swim::Choose({ true, true, false, false });
-    Check(p.water && !p.direct && p.ascend && !p.dive, "under water to the shore: up, then the mesh, and the climb out is its own");
+    Check(p.water && !p.direct && p.walk && p.ascend && !p.dive,
+        "under water to dry land: the mesh from where the body is (out of a drain along its floor), else up, then the mesh");
+    Check(!Swim::Choose({ true, true, true, true }).walk && !Swim::Choose({ true, true, false, true }).walk
+            && !Swim::Choose({ true, false, true, true }).walk,
+        "never the walk from water to water, nor from a swimmer at the surface");
+    p = Swim::Choose({ false, false, true, true });
+    Check(p.walk && p.dive, "from dry land to under the surface: the mesh to the point itself (back into a drain), else the dive");
+}
+
+// Which refusal a move through water answers with: the direct line's when it
+// was tried, whatever leg after it failed; else the leg's own.
+static void Answers()
+{
+    using Swim::Leg;
+    Check(Swim::Answer(true, Leg::Ascend) == Leg::Direct, "a swimmer's refused direct line stands for the swim up after it");
+    Check(Swim::Answer(true, Leg::Mesh) == Leg::Direct, "and for the mesh's route between the surfaces");
+    Check(Swim::Answer(true, Leg::Dive) == Leg::Direct, "and for the dive at the route's end, a point the line never passes");
+    Check(Swim::Answer(false, Leg::Dive) == Leg::Dive && Swim::Answer(false, Leg::Mesh) == Leg::Mesh
+            && Swim::Answer(false, Leg::Ascend) == Leg::Ascend,
+        "with no direct line (from the shore), the leg that failed answers");
+    Check(Swim::Answer(true, Leg::Mesh, true) == Leg::Mesh,
+        "a ledge to fall from or a shut door on the mesh's route is the mesh's own answer: force or the door takes it");
+}
+
+// Which route points a swimmer crosses at the surface, and where the walker
+// holds the body over each: the lake from the Coilfang one, its bed over a
+// cave with water of its own, a drain through a hole in its bed.
+static void Surfaces()
+{
+    auto open = [] { return true; };
+    auto roofed = [] { return false; };
+    auto unasked = [] { Check(false, "line of sight is asked only over a hole"); return true; };
+    // A route point on the lake bed, the read the lake's: lifted, with no
+    // line of sight asked.
+    Check(Swim::Surfaced(LAKE, -78.0f, HEIGHT, unasked), "a point on a lake bed is crossed at the surface");
+    // The read takes the floor nearest under the point: in a dry cave under
+    // the bed there is no water (DRY); in a cave's own pool its water, whose
+    // surface is the pool's.
+    static Swim::Liquid const CAVE_POOL{ true, -70.7f, -85.0f };
+    Check(!Swim::Surfaced(DRY, -90.0f, HEIGHT, unasked), "a dry cave under a lake is not lifted");
+    Check(Swim::Surfaced(CAVE_POOL, -85.0f, HEIGHT, unasked) && Swim::Surfaced(CAVE_POOL, -71.0f, HEIGHT, unasked)
+            && !Swim::Surfaced(CAVE_POOL, -60.0f, HEIGHT, unasked),
+        "a cave pool's bed is crossed at the pool's own surface, and a cave floor over it is not water");
+    Check(!Swim::Surfaced(LAKE, 21.5f, HEIGHT, unasked), "a deck over the water is not lifted");
+    Check(!Swim::Surfaced(SHALLOWS, 19.0f, HEIGHT, unasked), "a ford is walked");
+    // Over a hole the water is bottomless: lifted only where it is open up
+    // to the surface.
+    Check(Swim::Surfaced(DRAIN, -30.0f, HEIGHT, open), "a grate over a drain, open above, is crossed at the surface");
+    Check(!Swim::Surfaced(DRAIN, -49.0f, HEIGHT, roofed), "the drain's floor under its roof stays where it is");
+
+    // The z a route point is read at: on the terrain within half a yard of it.
+    Check(Near(Swim::ReadZ(-24.7f, -24.42f), -24.42f), "a point a hair under the bed is read on it");
+    Check(Near(Swim::ReadZ(-24.0f, -24.42f), -24.0f), "a point over the bed is read where it is");
+    Check(Near(Swim::ReadZ(-30.0f, -24.42f), -30.0f), "a point well under the terrain (a cave) is read where it is");
+    Check(Near(Swim::ReadZ(-49.0f, -100000.0f), -49.0f), "over a hole there is no terrain to read on");
+
+    // The walker's pose at the route's z.
+    Swim::Pose p = Swim::PoseAt(LAKE, 20.0f, HEIGHT);
+    Check(p.swimming && Near(p.z, 18.45f), "a lifted point is swum at the hold");
+    p = Swim::PoseAt(LAKE, -78.0f, HEIGHT);
+    Check(p.swimming && Near(p.z, 18.45f), "over a lake with a bed the body swims at the hold whatever the route's z");
+    p = Swim::PoseAt(SHALLOWS, 19.5f, HEIGHT);
+    Check(!p.swimming && Near(p.z, 19.0f), "a ford is waded on its bed");
+    p = Swim::PoseAt(LAKE, 21.5f, HEIGHT);
+    Check(!p.swimming && Near(p.z, 21.5f), "a deck is walked");
+    p = Swim::PoseAt(DRY, 5.0f, HEIGHT);
+    Check(!p.swimming && Near(p.z, 5.0f), "dry land is walked");
+    p = Swim::PoseAt(DRAIN, 20.0f, HEIGHT);
+    Check(p.swimming && Near(p.z, 18.45f), "over a hole, a route at the surface is swum at the hold");
+    p = Swim::PoseAt(DRAIN, -49.0f, HEIGHT);
+    Check(!p.swimming && Near(p.z, -49.0f), "and a route on the drain's floor is walked where it is");
 }
 
 // A straight line judged against a lake with a rock shelf: samples are
@@ -150,6 +220,8 @@ int main()
     Depths();
     Pitches();
     Plans();
+    Answers();
+    Surfaces();
     Lines();
     if (failures == 0)
         std::printf("ok\n");

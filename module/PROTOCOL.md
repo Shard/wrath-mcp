@@ -619,9 +619,17 @@ judges whether a fall is survivable: that is a game rule, and the SDK's
 the character's own health before deciding to re-issue with `force`.
 
 Swimming. A route through water is swum the way a client swims it, decided
-from the server's own liquid status (`Map::GetLiquidData`, the query behind
-`IsInWater`/`IsUnderWater`) and the character's collision height, read every
-tick so a mount counts. The numbers are the pinned core's, not measured off a
+from the server's own liquid status and the character's collision height,
+read every tick so a mount counts. The status is the one the server reads of
+a unit at a position (`Map::GetFullTerrainStatusForPosition`, which every
+unit's position runs through, `WorldObject::UpdatePositionData`, and behind
+`Unit::IsInWater`/`IsUnderWater` and the breath timer): it takes the water of
+the floor nearest under the point, so a lake bed reads as the lake's even
+with a cave's model under it, and a cave under the bed as the cave, dry or in
+its own water. (`Map::GetLiquidData`, which the module read before, takes an
+indoor model under the point first whatever lies between, and read the lake
+bed over the Coilfang cavern as dry.) A route point is read on the terrain
+when it lies within half a yard under it, as the mesh's voxels put it. The numbers are the pinned core's, not measured off a
 client: the core counts a unit as swimming once the water over its feet is
 deeper than 75% of its collision height (`Unit::ProcessTerrainStatusUpdate`,
 which says it mirrors the client), and runs the breath timer only once that
@@ -643,7 +651,12 @@ lowers points over deep water to its own floating depth for a creature,
 test above reads as not swimming, and leaves points over shallows on the
 surface, where a body sent at that z walks on the water. So depth is the
 liquid's (its level less the bed under it), never the level less the route's
-z, and the body's z is the module's. A walkable surface
+z, and the body's z is the module's: a route point under water deep enough to
+swim is walked at its surface. Over a hole in the terrain the read has no
+bed (the water is bottomless to it), and a route point there is taken to the
+surface only where the water over it is open up to the surface hold (line of
+sight at mid-body): a grate over a drain is crossed at the surface, and the
+drain's floor under its roof is walked where it is. A walkable surface
 more than 1y above the water (a pier, a dock, a bridge) is not water, nor is a
 transport's deck. A forced fall that ends in swimmable water ends with
 `MSG_MOVE_START_SWIM` and no `MSG_MOVE_FALL_LAND`, as a client's does, so the
@@ -665,14 +678,22 @@ is swum in straight lines through open water:
 
 - from where the body swims, one line to the point, or to the surface hold
   over it for a point at or near the surface, when it is clear;
+- between under the surface and dry land, either way, the mesh's route from
+  where the body is to the point itself, when no point of it is taken to the
+  surface: a swimmer at the bottom of a drain walks out along its floor into
+  the dry tunnel past it, rather than up through the drain's roof, and back
+  in from the tunnel. A route into the water is taken only when it ends
+  within 2.5y of the point; one out of it that only a ledge to fall from or a
+  shut door refuses answers as that refusal (`drop`, `force` takes it;
+  `door`);
 - else the mesh's route between the surface hold over the start and the
   surface over the point, with the line straight up to the surface first when
   the body is under it, and the dive straight down from the route's end after
   it when the point is under it.
 
 A line is clear when, at every 4y along it and at its end, the body swims in
-the liquid the server reads there (`Map::GetLiquidData` at the body's z and
-collision height: more than 75% of the height under the surface and not in
+the liquid the server reads there (its read of a unit at the body's z and
+collision height, above: more than 75% of the height under the surface and not in
 the bed, so the line stays in one body of water and never rises out of it),
 and nothing solid stands between one clear sample and the next at mid-body
 (`Map::isInLineOfSight` over models and game objects, as a flown line is
@@ -684,11 +705,20 @@ the packets pitched along the line (`MSG_MOVE_SET_PITCH` where the pitch
 changes, as a client reports its own, and level again on the mesh's walk);
 the drop guard does not judge a line (a swimmer dives and rises), the door
 test does. A route that ends on a line arrives when the server's position is
-within 2.5y of its end in 3D. A line that is not clear refuses the move as
-`path_incomplete` with `reachedPos` its last clear sample (the direct line's
-when it was tried) and `swim: true`, nothing moved; a route between the
-surfaces that fails refuses it as the mesh does, with its own status and
-fields.
+within 2.5y of its end in 3D. A refused move answers with the direct line
+when it was tried, whatever leg after it failed: `path_incomplete`,
+`reachedPos` the direct line's last clear sample, and `swim: true`, nothing
+moved. That line was aimed at the point from where the body is, so its last
+clear point is one the caller reaches by moving there and goes on from in
+straight legs; a later leg starts where the caller never asked. Two refusals
+of the mesh's route stand as they are, since they are acted on wherever the
+route began: a ledge to fall from (`drop`, negative `dz`, which `force`
+takes) and a door shut across it (`door`). With no direct line (from the
+shore, or a ghost on the surface), a line that is not clear refuses the move
+the same way with its own last clear sample, and a route between the surfaces
+that fails refuses it as the mesh does, with its own status and fields. The
+audit's `move_swim` names the leg that failed (`failedLeg`, and the mesh's
+`meshStatus`).
 The breath timer is the server's, from the body's depth, and its bars reach
 the client as ever (`SMSG_START_MIRROR_TIMER`); the module adds no limit of
 its own. A ghost is swum the same way: the core gives it water walking at
@@ -824,7 +854,10 @@ fall, since the body is not in the air. Where the line rises out of the water
 again the body flies on with `MSG_MOVE_STOP_SWIM` and `FLYING` while it can
 still fly; one that cannot stays at the surface, and the walk stops there,
 `interrupted`. A flight that ends in water ends swimming: no hover, and
-`airborne` false.
+`airborne` false. A flown line refused where it is in water (its last clear
+point one the body swims at: into the bed, or rock under the surface) is
+refused where it swims, and its `path_incomplete` carries `swim: true` beside
+`flight: true`, as a swim line's does.
 
 #### stop
 
@@ -1927,7 +1960,7 @@ session's own identity). Their `opcodeId`s are outside the real opcode range.
 | opcode | id | `data` fields |
 |---|---|---|
 | `WB_MOVE_PROGRESS` | 0xFF02 | `{ "moveId": <number>, "pos": { "x","y","z","o" }, "pathLength": <f>, "etaMs": <u64>, "mover": <guid-string>?, "flight": true? }` — at most 1/s while moving; `mover` only on a walk of another unit (a vehicle, a possessed unit: "Vehicles and possession"), whose position `pos` then is, and `flight` only when the leg is flown (that unit's, or the character's own: move_to, "Flying"); `pathLength` is the length in yards of the route the move walks (the resolved polyline, 3D), and `etaMs` how long the module's walker takes over it at the speeds it read at dispatch (move_to, "Walk time"), both the same on every event of the move; `etaMs` is absent when no speed could be read |
-| `WB_MOVE_RESULT` | 0xFF01 | `{ "moveId": <number>, "status": <str>, "pos": { "x","y","z","o" }, "meshZ": <f?>, "reachedPos": { "x","y","z" }? }` — `meshZ` only on `arrived` when the mesh z differed from the request; `reachedPos` on `path_incomplete` and `drop`; `"pathLength": <f>` and `"etaMs": <u64>` on the verdict of any move that was dispatched and walked (a refusal at planning has neither), the route's length in yards and its walk time as on `WB_MOVE_PROGRESS`; `"dz": <f>, "target": { "x","y","z" }` only on `drop`, plus `"safeFall": <u32>` when the character's own fall-height reduction (`SPELL_AURA_SAFE_FALL`, the client's buff frame) is non-zero, and `"surfaceZ": <f>` only when the step's foot lies under the ground surface at its x,y (the step is then refused forced or not); `"nearest": { "x","y","z" } | null` only on `target_off_mesh` (the walkable mesh point nearest the request within 20y, or `null` when none is); `"door": { "guid": <guid-string>, "entry": <u32>, "x","y","z" }` only on a `path_incomplete` at a door the server holds shut, that door and its position (`path_incomplete` below); `"onTransport": { "guid": <guid-string>, "entry": <u32> }` when the character ended the move aboard a transport; `"mover": <guid-string>` on any verdict of a walk of another unit (and on `controlling`, the unit the core holds), with `pos` that unit's, and `"flight": true` when the leg was flown, that unit's or the character's own ("Vehicles and possession"; move_to, "Flying"); `"swim": true` only on a `path_incomplete` refused at planning because a straight swim line through open water is clear only as far as `reachedPos` (move_to, "Under the surface") |
+| `WB_MOVE_RESULT` | 0xFF01 | `{ "moveId": <number>, "status": <str>, "pos": { "x","y","z","o" }, "meshZ": <f?>, "reachedPos": { "x","y","z" }? }` — `meshZ` only on `arrived` when the mesh z differed from the request; `reachedPos` on `path_incomplete` and `drop`; `"pathLength": <f>` and `"etaMs": <u64>` on the verdict of any move that was dispatched and walked (a refusal at planning has neither), the route's length in yards and its walk time as on `WB_MOVE_PROGRESS`; `"dz": <f>, "target": { "x","y","z" }` only on `drop`, plus `"safeFall": <u32>` when the character's own fall-height reduction (`SPELL_AURA_SAFE_FALL`, the client's buff frame) is non-zero, and `"surfaceZ": <f>` only when the step's foot lies under the ground surface at its x,y (the step is then refused forced or not); `"nearest": { "x","y","z" } | null` only on `target_off_mesh` (the walkable mesh point nearest the request within 20y, or `null` when none is); `"door": { "guid": <guid-string>, "entry": <u32>, "x","y","z" }` only on a `path_incomplete` at a door the server holds shut, that door and its position (`path_incomplete` below); `"onTransport": { "guid": <guid-string>, "entry": <u32> }` when the character ended the move aboard a transport; `"mover": <guid-string>` on any verdict of a walk of another unit (and on `controlling`, the unit the core holds), with `pos` that unit's, and `"flight": true` when the leg was flown, that unit's or the character's own ("Vehicles and possession"; move_to, "Flying"); `"swim": true` only on a `path_incomplete` refused at planning because a straight swim line through open water is clear only as far as `reachedPos` (move_to, "Under the surface"), or a flown line is clear only that far and its last clear point is in the water, where the flight swims (move_to, "Flying") |
 | `WB_RIDE_PROGRESS` | 0xFF05 | `{ "transportGuid": <guid-string>, "transportEntry": <u32>, "pos": { "x","y","z","o" } }` — at most 1/s while the character rides a transport and is not walking; the server-side position the transport carried it to |
 | `WB_TRANSPORT_PROGRESS` | 0xFF06 | `{ "guid": <guid-string>, "entry": <u32>, "pos": { "x","y","z","o" }, "progressMs": <u32>, "periodMs": <u32?>, "docked": <bool?>, "inRange": <bool?> }` — at most 1/s per session, one per transport on the character's map whose create block the session has received and that is within the map's visibility range of the character in 2D, measured to the box the core keeps around the car's model (`GameObjectModel::GetBounds`: axis-aligned around the model turned by its facing, so larger than the model on a car turned off the axes; the box boarding tests) where its model is loaded and to its position otherwise (`Map::GetVisibilityRange()`, the core's `Visibility.Distance.*` for the map — 100y on continents and 170y in instances by default — the distance the core sends every other object at; transports alone are sent map-wide) or is carrying it; a transport that leaves the range gets one last report with `"inRange": false` and no `docked` (its position as it left), then none until it is back: the car's current position on its `TransportAnimation.dbc` path (what a client animates locally from `pathProgress`), the clock and period, and `docked` when the keyframe segment the clock is on has no displacement (the car is dwelling at a platform; absent for transports without an animation path) |
 | `WB_AREATRIGGER` | 0xFF04 | `{ "triggerId": <u32>, "moveId": <number>, "pos": { "x","y","z","o" } }` — the character entered an `AreaTrigger.dbc` volume and `CMSG_AREATRIGGER` was sent for it (see below); `moveId` is the `move_to` that crossed into it, 0 when no move did (a taxi landing, a transport carrying the character, a teleport's arrival) |
@@ -2185,7 +2218,7 @@ at the top of this document.
   bed is not under the ground, whatever solid lies over it (a lip or an
   overhang above a cove): the surface search sees solid geometry only, so
   the foot is tested against the server's liquid status there
-  (`Map::GetLiquidData`, the swim test's query, Swimming above) and, in
+  (the server's read of a unit there, the swim test's, Swimming above) and, in
   water or no more than 1y over it, is a fall into water, judged like any
   other drop. The same guard runs per segment while walking; a ledge that
   slips past planning stops the character at the edge with the same status
@@ -3024,9 +3057,15 @@ A ground move with an end under the water's surface (move_to, "Under the
 surface") logs `op: "move_swim"` with `startBelow`, `targetBelow`,
 `startSwims`, `targetSwims`, `collisionHeight`, `outcome` (`ok`, `refused`
 for a line that is not clear, or `mesh` with its `status` for a failed route
-between the surfaces) and `leg` (`direct`, `mesh_dive`, `ascend_mesh`,
-`ascend_mesh_dive`, or on a refusal the line refused: `direct`, `ascend`,
-`dive`), with `judged` (the samples read) and, refused, `reached`. A flight
+between the surfaces) and `leg` (`direct`, `walk`, `mesh_dive`, `ascend_mesh`,
+`ascend_mesh_dive`, or on a refusal the line that answers: `direct`, `ascend`,
+`dive`), with `judged` (the samples read) and, refused, `reached`; `walk`
+with the mesh's status, `lifted` or `short` (a route into the water that ends
+away from the point), when the walk between the water and dry land was tried
+and not taken; and when the direct line answers for a later leg,
+`failedLeg` (`ascend`, `mesh` with `meshStatus`, or `dive`). A flown leg's
+`move_flight_leg` carries `swim`, whether a refused line's last clear point is
+in the water. A flight
 entering or leaving water logs its `MSG_MOVE_START_SWIM` /
 `MSG_MOVE_STOP_SWIM` as a `move_pkt` with cause `flight_water`, one that
 meets the surface unable to fly logs `op: "move_flight_water"` with

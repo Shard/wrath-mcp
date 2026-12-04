@@ -9,8 +9,10 @@
 // Swimming through open water (PROTOCOL.md, move_to "Swimming"), as
 // arithmetic with no core type in it: whether a body at a z swims in the
 // liquid the server reads there, whether a point lies under the surface a
-// surface swimmer is held at, which legs a ground move through water takes,
-// and how far a straight swim line is clear. The module reads the world (the
+// surface swimmer is held at, which route points are crossed at the surface
+// and where the walker holds the body over them, which legs a ground move
+// through water takes and which leg's refusal it answers with, and how far a
+// straight swim line is clear. The module reads the world (the
 // server's liquid query, its line of sight) and hands the numbers in; this
 // file only judges them, so it compiles and runs without an AzerothCore tree
 // (module/test/swim.cpp).
@@ -48,6 +50,10 @@ namespace WrathBench
         // ground, and a straight line's samples land between the module's
         // own points.
         inline constexpr float BED_TOLERANCE = 0.5f;
+        // How near its end in 3D a route that ends under the surface arrives
+        // (TickMover), and how near the point asked for the walk to it must
+        // end to be taken (`walk`).
+        inline constexpr float ARRIVE_YARDS = 2.5f;
         // How finely a straight swim line is judged: one liquid read and
         // one line-of-sight query per this many yards, as a flown line is.
         inline constexpr float SAMPLE_YARDS = 4.0f;
@@ -55,11 +61,25 @@ namespace WrathBench
         // grid read gives none: bottomless to the swim test, so only line of
         // sight stops a line there.
         inline constexpr float NO_BED = -std::numeric_limits<float>::infinity();
+        // A walkable surface more than this above the water is a pier, a dock
+        // or a bridge, not the water: nobody swims on planks. The mesh's own
+        // water polygons lie on the surface within a voxel or two.
+        inline constexpr float SURFACE_TOLERANCE = 1.0f;
+        // How far under the terrain a route point is still taken as on it
+        // (ReadZ). The server reads a body's water from the floor nearest
+        // under it (Map::GetFullTerrainStatusForPosition): a point a few
+        // tenths under a lake bed with a cave's model under that has the cave
+        // for its floor and the cave's water, not the lake. A route point is
+        // the ground's, and the mesh it came from is the ground within half a
+        // yard (its voxels), so one that close under the terrain is read on
+        // it.
+        inline constexpr float GROUND_BAND = 0.5f;
 
-        // The server's liquid read at a point (Map::GetLiquidData): `valid`
-        // when it found liquid with its surface (`level`) over its bed
-        // (`bed`, the ground or a WMO floor under it, or NO_BED over a hole
-        // in the terrain). Nothing else of the read is judged.
+        // The server's liquid read at a point, as it reads a unit's
+        // (Map::GetFullTerrainStatusForPosition): `valid` when it found liquid
+        // with its surface (`level`) over its bed (`bed`, the floor it was
+        // read from, the ground or a WMO floor under it, or NO_BED over a
+        // hole in the terrain). Nothing else of the read is judged.
         struct Liquid
         {
             bool valid{false};
@@ -102,6 +122,73 @@ namespace WrathBench
             return Swims(l, z, height) && z < l.level - HoldDepth(height) - BELOW_MARGIN;
         }
 
+        // The z a route point's water is read at: on the terrain (`ground`,
+        // the grid's height at the point; NaN or lower than any z where it
+        // has none) when the point is under it by no more than GROUND_BAND,
+        // else the point's own.
+        inline float ReadZ(float z, float ground)
+        {
+            return z < ground && ground - z <= GROUND_BAND ? ground : z;
+        }
+
+        // A route point a swimmer crosses at the surface (OntoWater): the
+        // server reads it in water deep enough to swim, and the point is
+        // under that water's surface. Over a hole in the terrain (no bed)
+        // only where the water over the point is open to the surface
+        // (`open`, the caller's line of sight up to the hold), so a floor
+        // roofed under the water, a drain's bottom, stays where it is; a
+        // floor with a bed is the read's own to judge, which takes the water
+        // of the floor nearest under the point (a lake's for its bed, none or
+        // a cave's own for a cave under it). `open` is asked only for a point
+        // over a hole.
+        template <class Open>
+        bool Surfaced(Liquid const& l, float z, float height, Open&& open)
+        {
+            if (!Deep(l, height) || z >= l.level)
+                return false;
+            return l.bed != NO_BED || open();
+        }
+
+        // Where a client's character is over a route point at `meshZ` (the
+        // walker, each step): swimming at the hold under the surface where the
+        // water is deep enough to swim, wading on the bed where it is not,
+        // else where the route puts it. A walkable surface more than
+        // SURFACE_TOLERANCE over the water is a deck, not the water. Over a
+        // hole in the terrain (no bed) the body swims at the hold only where
+        // the route is at the surface (Surfaced lifted it there), and is
+        // otherwise where the route puts it: the floor of a drain under a
+        // roof is walked as the route has it, as before.
+        struct Pose
+        {
+            bool swimming{false};
+            float z{0.0f};
+        };
+
+        inline Pose PoseAt(Liquid const& l, float meshZ, float height)
+        {
+            Pose p;
+            p.z = meshZ;
+            if (!l.valid || meshZ > l.level + SURFACE_TOLERANCE)
+                return p;
+            if (l.bed == NO_BED)
+            {
+                if (meshZ >= HoldZ(l, height) - BELOW_MARGIN)
+                {
+                    p.swimming = true;
+                    p.z = HoldZ(l, height);
+                }
+                return p;
+            }
+            if (Deep(l, height))
+            {
+                p.swimming = true;
+                p.z = HoldZ(l, height);
+            }
+            else if (l.bed < meshZ)
+                p.z = l.bed;
+            return p;
+        }
+
         // A swim line's pitch, as a client points its swimmer: the line's
         // own slope, up positive, within the client's +-90 degrees.
         inline float Pitch(WbVec const& a, WbVec const& b)
@@ -129,6 +216,12 @@ namespace WrathBench
         // in order:
         //  - `direct`: one straight swim line from where the body is, when it
         //    swims and the point asked for is in water too;
+        //  - `walk`: between water under the surface and dry land, the mesh's
+        //    route from where the body is to the point itself, when it takes
+        //    the body nowhere the water lifts to the surface (the caller's to
+        //    judge): a swimmer at the bottom of a drain walks out along its
+        //    floor into the dry tunnel past it, as a client's does, rather than
+        //    up through the drain's roof, and back in the same way;
         //  - else the mesh's route between two surface points, with the
         //    straight swim up to the surface over the start before it when
         //    the body is under the surface (`ascend`), and the straight dive
@@ -138,6 +231,7 @@ namespace WrathBench
         {
             bool water{false};
             bool direct{false};
+            bool walk{false};
             bool ascend{false};
             bool dive{false};
         };
@@ -149,9 +243,33 @@ namespace WrathBench
                 return p;
             p.water = true;
             p.direct = f.startSwims && (f.targetBelow || f.targetSwims);
+            p.walk = (f.startBelow && !f.targetBelow && !f.targetSwims) || (!f.startSwims && f.targetBelow);
             p.ascend = f.startBelow;
             p.dive = f.targetBelow;
             return p;
+        }
+
+        // Which leg's refusal a move through water answers with when none of
+        // its legs carries it. The direct line, when it was tried: it was
+        // aimed at the point from where the body is, so its last clear point
+        // is one the caller reaches by moving there, and from there it goes on
+        // in straight legs. A later leg's (the swim up, the mesh's route, the
+        // dive) starts somewhere the caller never asked about. Else the leg
+        // that failed. Except an `offer`: a refusal the caller acts on as it
+        // stands, wherever it began (the mesh's ledge to fall from, which
+        // force takes; a door shut across the route, which opens), which is
+        // the failed leg's own.
+        enum class Leg
+        {
+            Direct,
+            Ascend,
+            Mesh,
+            Dive,
+        };
+
+        inline Leg Answer(bool triedDirect, Leg failed, bool offer = false)
+        {
+            return triedDirect && !offer ? Leg::Direct : failed;
         }
 
         // A straight swim line's verdict: clear to its end, or as far as

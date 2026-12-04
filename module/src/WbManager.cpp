@@ -2497,8 +2497,9 @@ namespace WrathBench
     //    collision height (Unit::ProcessTerrainStatusUpdate, "exact mirror of
     //    client logic"; Creature::UpdateMovementFlags uses the same fraction);
     //  - the breath timer runs only while the water over its feet is deeper
-    //    than the whole collision height (LIQUID_MAP_UNDER_WATER,
-    //    Map::GetLiquidData; Player::ProcessTerrainStatusUpdate).
+    //    than the whole collision height (LIQUID_MAP_UNDER_WATER, the
+    //    server's read of the unit, ServerLiquid below;
+    //    Player::ProcessTerrainStatusUpdate).
     // So a swimmer at the surface is held at SWIM_DEPTH_FRACTION of its
     // height plus a margin under the surface: the server's strict ">" sees it
     // swimming, and it is far (a quarter of its height) from the depth that
@@ -2507,9 +2508,66 @@ namespace WrathBench
     static constexpr float SWIM_DEPTH_FRACTION = Swim::DEPTH_FRACTION;
     static constexpr float SWIM_DEPTH_MARGIN = Swim::DEPTH_MARGIN;
     // A walkable surface more than this above the water is a pier, a dock or
-    // a bridge, not the water: nobody swims on planks. The mesh's own water
-    // polygons lie on the surface within a voxel or two.
-    static constexpr float SWIM_SURFACE_TOLERANCE = 1.0f;
+    // a bridge, not the water (Swim::SURFACE_TOLERANCE).
+    static constexpr float SWIM_SURFACE_TOLERANCE = Swim::SURFACE_TOLERANCE;
+
+    // The server's liquid read at a point, the one it makes of a unit there:
+    // Map::GetFullTerrainStatusForPosition, which every unit's position runs
+    // through (WorldObject::UpdatePositionData), and which the swim and
+    // breath tests then read (Unit::ProcessTerrainStatusUpdate,
+    // Unit::IsInWater, Player::ProcessTerrainStatusUpdate). It takes the
+    // water of the floor nearest under the point: a lake's over its bed, a
+    // cave's own under the bed. Map::GetLiquidData is not that read: it
+    // takes any WMO under the point first, and over an indoor one (a cave
+    // under the bed, with water of its own) it never reads the lake at all,
+    // so a lake bed over the Coilfang cavern read as dry and a route along it
+    // stayed on the bed. ADT and WMO liquid, any type. World thread.
+    static LiquidData ServerLiquid(Unit* mover, float x, float y, float z)
+    {
+        PositionFullTerrainStatus status;
+        mover->GetMap()->GetFullTerrainStatusForPosition(mover->GetPhaseMask(), x, y, z, mover->GetCollisionHeight(), status);
+        return status.liquidInfo;
+    }
+
+    // The read as Swim's arithmetic takes it: valid when it found liquid
+    // with its level over its bed. Under the bed, or under the terrain where
+    // no WMO floor is (the grid read answers only for a z at or above the
+    // ground, GridTerrainData::GetLiquidData), it finds none. Over a hole in
+    // the terrain (a lake's drain, the mouth of a tunnel a WMO fills) the
+    // grid read has no ground (GridTerrainData::getHeight answers
+    // INVALID_HEIGHT in a hole) and fills the bed with that: the water is
+    // bottomless to it, and the WMO's own walls and floor are line of
+    // sight's to judge, so the bed is taken as none.
+    static Swim::Liquid ToSwim(LiquidData const& liquid)
+    {
+        Swim::Liquid l;
+        bool const bed = liquid.DepthLevel > INVALID_HEIGHT;
+        l.valid = liquid.Status != LIQUID_MAP_NO_WATER && liquid.Level > INVALID_HEIGHT
+            && (!bed || liquid.Level > liquid.DepthLevel);
+        l.level = liquid.Level;
+        l.bed = bed ? liquid.DepthLevel : Swim::NO_BED;
+        return l;
+    }
+
+    // The server's liquid read at a body's own position, for Swim's
+    // arithmetic. World thread.
+    static Swim::Liquid LiquidAt(Unit* mover, float x, float y, float z)
+    {
+        if (!mover->GetMap())
+            return Swim::Liquid{};
+        return ToSwim(ServerLiquid(mover, x, y, z));
+    }
+
+    // The same read at a route point, which is the ground's: on the terrain
+    // when it lies a hair under it (Swim::ReadZ), so a point the mesh put a
+    // few tenths under a lake bed is not read as the cave under that bed.
+    static Swim::Liquid LiquidAtRoute(Unit* mover, float x, float y, float z)
+    {
+        Map* map = mover->GetMap();
+        if (!map)
+            return Swim::Liquid{};
+        return ToSwim(ServerLiquid(mover, x, y, Swim::ReadZ(z, map->GetGridHeight(x, y))));
+    }
 
     struct WaterPose
     {
@@ -2518,10 +2576,9 @@ namespace WrathBench
     };
 
     // Where a client's character is over (x, y) when the walkable surface the
-    // route gives there is meshZ, from the server's own liquid status
-    // (Map::GetLiquidData, the same query IsInWater/IsUnderWater make: ADT
-    // and WMO liquid, any type) and the character's collision height now.
-    // The route's z says nothing about depth: the navmesh over water is the
+    // route gives there is meshZ (Swim::PoseAt), from the server's own liquid
+    // read (LiquidAtRoute) and the character's collision height now. The
+    // route's z says nothing about depth: the navmesh over water is the
     // surface (the mmaps generator keeps a quad's liquid triangles and drops
     // the terrain under them, TerrainBuilder "pick higher one"), and the
     // core's NormalizePath (UpdateAllowedPositionZ) lowers points over deep
@@ -2531,41 +2588,28 @@ namespace WrathBench
     // DepthLevel), never Level minus meshZ. Deeper than the threshold:
     // swimming, the body held under the surface as above (never below the
     // bed). Shallower: wading, the body on the bed, at run speed, as a client
-    // walks through shallows. World thread.
+    // walks through shallows. Over a hole in the terrain, swimming only where
+    // the route is at the surface (OntoWater lifted it there). World thread.
     static WaterPose WaterPoseAt(Unit* mover, float x, float y, float meshZ)
     {
-        WaterPose pose;
-        pose.z = meshZ;
-        Map* map = mover->GetMap();
-        if (!map)
-            return pose;
-        float const height = mover->GetCollisionHeight();
-        LiquidData const liquid = map->GetLiquidData(mover->GetPhaseMask(), x, y, meshZ, height, {});
-        if (liquid.Status == LIQUID_MAP_NO_WATER || liquid.Level <= INVALID_HEIGHT || liquid.DepthLevel <= INVALID_HEIGHT
-            || liquid.Level <= liquid.DepthLevel)
-            return pose;
-        if (meshZ > liquid.Level + SWIM_SURFACE_TOLERANCE)
-            return pose;
-        float const swimDepth = height * SWIM_DEPTH_FRACTION + SWIM_DEPTH_MARGIN;
-        if (liquid.Level - liquid.DepthLevel > swimDepth)
-        {
-            pose.swimming = true;
-            pose.z = std::max(liquid.DepthLevel, liquid.Level - swimDepth);
-        }
-        else if (liquid.DepthLevel < meshZ)
-            pose.z = liquid.DepthLevel;
-        return pose;
+        Swim::Pose const p = Swim::PoseAt(LiquidAtRoute(mover, x, y, meshZ), meshZ, mover->GetCollisionHeight());
+        return WaterPose{ p.swimming, p.z };
     }
 
-    // A route's points over water deep enough to swim, under its surface, at
-    // the surface (Route::WaterZ): a swimmer climbs out from there, and
-    // PlaceMover holds the body at its swim depth under it. The depth is the
-    // liquid's own, read as WaterPoseAt reads it: one read a point, made on
-    // the world thread, so at most Bounds::kSamplesMax of them a settle, as
-    // WalkEtaMs is bounded (a route past that, only ever an edge drop's
-    // concatenation, keeps its later points' z). A resolve settles a route
-    // once, up to four times when the steep re-plan runs all its rounds.
-    // Returns how many were raised.
+    // A route's points under water deep enough to swim, at the surface
+    // (Swim::Surfaced, Route::WaterZ): a swimmer climbs out from there, and
+    // PlaceMover holds the body at its swim depth under it. The water is the
+    // server's own read at the point (LiquidAtRoute), so a lake bed is read
+    // as the lake's whatever model lies under it, and a cave under the bed as
+    // the cave. A point over a hole in the terrain is lifted only where the
+    // water over it is open up to the hold (Map::isInLineOfSight at mid-body,
+    // as a swim line is judged): the grate over a drain is crossed at the
+    // surface, the drain's roofed floor is not. One read a point (and one
+    // line of sight over a hole), made on the world thread, so at most
+    // Bounds::kSamplesMax of them a settle, as WalkEtaMs is bounded (a route
+    // past that, only ever an edge drop's concatenation, keeps its later
+    // points' z). A resolve settles a route once, up to four times when the
+    // steep re-plan runs all its rounds. Returns how many were raised.
     static uint32 OntoWater(Unit* mover, std::vector<WbVec>& points)
     {
         Map* map = mover->GetMap();
@@ -2573,15 +2617,19 @@ namespace WrathBench
             return 0;
         float const height = mover->GetCollisionHeight();
         float const swimDepth = height * SWIM_DEPTH_FRACTION + SWIM_DEPTH_MARGIN;
+        float const lift = height * 0.5f;
         uint32 raised = 0;
         size_t const reads = std::min<size_t>(points.size(), Bounds::kSamplesMax);
         for (size_t i = 0; i < reads; ++i)
         {
             WbVec& p = points[i];
-            LiquidData const liquid = map->GetLiquidData(mover->GetPhaseMask(), p.x, p.y, p.z, height, {});
-            bool const water = liquid.Status != LIQUID_MAP_NO_WATER && liquid.Level > INVALID_HEIGHT
-                && liquid.DepthLevel > INVALID_HEIGHT && liquid.Level > liquid.DepthLevel;
-            float const z = Route::WaterZ(p.z, water, liquid.Level, liquid.DepthLevel, swimDepth);
+            Swim::Liquid const l = LiquidAtRoute(mover, p.x, p.y, p.z);
+            bool const surfaced = Swim::Surfaced(l, p.z, height, [&] {
+                float const hold = Swim::HoldZ(l, height);
+                return p.z >= hold || map->isInLineOfSight(p.x, p.y, p.z + lift, p.x, p.y, hold + lift,
+                    mover->GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS, VMAP::ModelIgnoreFlags::Nothing);
+            });
+            float const z = Route::WaterZ(p.z, surfaced, l.level, l.bed, swimDepth);
             if (z != p.z)
             {
                 p.z = z;
@@ -2589,32 +2637,6 @@ namespace WrathBench
             }
         }
         return raised;
-    }
-
-    // The server's liquid read at a point, as the swim test reads it
-    // (Map::GetLiquidData at the mover's collision height: ADT and WMO liquid,
-    // any type), for Swim's arithmetic: valid when it found liquid with its
-    // level over its bed. Under the bed, or under the terrain where no WMO
-    // floor is (the grid read answers only for a z at or above the ground,
-    // GridTerrainData::GetLiquidData), it finds none. Over a hole in the
-    // terrain (a lake's drain, the mouth of a tunnel a WMO fills) the grid
-    // read has no ground (GridTerrainData::getHeight answers INVALID_HEIGHT
-    // in a hole) and fills the bed with that: the water is bottomless to it,
-    // and the WMO's own walls and floor are line of sight's to judge
-    // (PlanSwim), so the bed is taken as none. World thread.
-    static Swim::Liquid LiquidAt(Unit* mover, float x, float y, float z)
-    {
-        Swim::Liquid l;
-        Map* map = mover->GetMap();
-        if (!map)
-            return l;
-        LiquidData const liquid = map->GetLiquidData(mover->GetPhaseMask(), x, y, z, mover->GetCollisionHeight(), {});
-        bool const bed = liquid.DepthLevel > INVALID_HEIGHT;
-        l.valid = liquid.Status != LIQUID_MAP_NO_WATER && liquid.Level > INVALID_HEIGHT
-            && (!bed || liquid.Level > liquid.DepthLevel);
-        l.level = liquid.Level;
-        l.bed = bed ? liquid.DepthLevel : Swim::NO_BED;
-        return l;
     }
 
     // A straight swim line through open water, judged against what a
@@ -2930,14 +2952,14 @@ namespace WrathBench
     // an overhang (the mesh's water point, Deadmines cove: a foot at -1.2
     // under a surface at 2.3) reads as buried although it is a fall into
     // water. A foot in or on water over its bed is therefore not buried:
-    // the swim test's own query (GetLiquidData at the foot) with the swim
-    // test's own reading — a valid Level over the bed, and the foot no more
-    // than SWIM_SURFACE_TOLERANCE above it (the mesh's water polygons lie on
-    // the surface within a voxel or two). Level is the test, not Status: the
-    // vmap branch sets Status from the level alone, even for a z under the
-    // WMO floor, and fills Level and DepthLevel only for a z at or above the
-    // bed (the grid branch the same, within 0.2y), so a foot under a lake
-    // bed is still refused.
+    // the server's own read of a body at the foot (ServerLiquid) with the
+    // swim test's own reading — a valid Level over the bed, and the foot no
+    // more than SWIM_SURFACE_TOLERANCE above it (the mesh's water polygons
+    // lie on the surface within a voxel or two). Level is the test, not
+    // Status: the read takes the water of the floor nearest under the foot,
+    // and the grid's only for a z at or above the ground (within 0.2y), so a
+    // foot under a lake bed is still refused, and one in a cave's water
+    // under it is in that water.
     static constexpr float FOOT_UNDER_SURFACE = 1.0f;
     static constexpr float EDGE_LOOK_OFFSET = 1.0f;
     static bool FootUnderSurface(Unit* mover, WbVec const& edge, WbVec const& foot, float* surfaceZ)
@@ -2948,8 +2970,7 @@ namespace WrathBench
         float s = map->GetHeight(mover->GetPhaseMask(), foot.x, foot.y, top, true, search);
         if (s <= INVALID_HEIGHT || foot.z >= s - FOOT_UNDER_SURFACE)
             return false;
-        LiquidData const liquid = map->GetLiquidData(mover->GetPhaseMask(), foot.x, foot.y, foot.z,
-            mover->GetCollisionHeight(), {});
+        LiquidData const liquid = ServerLiquid(mover, foot.x, foot.y, foot.z);
         if (liquid.Status != LIQUID_MAP_NO_WATER && liquid.Level > INVALID_HEIGHT && liquid.DepthLevel > INVALID_HEIGHT
             && liquid.Level > liquid.DepthLevel && foot.z <= liquid.Level + SWIM_SURFACE_TOLERANCE)
             return false;
@@ -3858,7 +3879,7 @@ namespace WrathBench
         float const g = map->GetHeight(mover->GetPhaseMask(), x, y, top, true, search);
         if (g <= INVALID_HEIGHT)
             return INVALID_HEIGHT;
-        LiquidData const liquid = map->GetLiquidData(mover->GetPhaseMask(), x, y, g, mover->GetCollisionHeight(), {});
+        LiquidData const liquid = ServerLiquid(mover, x, y, g);
         if (liquid.Status != LIQUID_MAP_NO_WATER && liquid.Level > INVALID_HEIGHT && liquid.DepthLevel > INVALID_HEIGHT
             && liquid.Level > g && liquid.Level <= top)
             return liquid.Level;
@@ -4423,19 +4444,28 @@ namespace WrathBench
     // whatever position its packets carry while the swim flag is on. The
     // mesh does not cover it (its water polygons are the surface), so a
     // point under the surface is swum to in straight lines through open
-    // water, each judged as PlanSwim judges it:
+    // water, each judged as PlanSwim judges it (Swim::Choose):
     //  - from where the body swims, the line to the point (or to the surface
     //    over it, for a point at or near the surface) when it is clear;
+    //  - between under the surface and dry land, the mesh's route from where
+    //    the body is to the point itself, when no point of it is lifted to
+    //    the surface (OntoWater): out along the floor of a drain into the dry
+    //    tunnel past it, and back in (a route into the water only when it
+    //    ends at the point; a route out that only a ledge or a shut door
+    //    refuses answers as that refusal);
     //  - else the mesh's own route between the surface over the start and
     //    the surface over the point, with the swim straight up to the
     //    surface first when the body is under it, and the dive straight down
     //    from the route's end at the surface after it when the point is
     //    under it.
-    // A line that is not clear refuses the move as path_incomplete, `swim`,
-    // with how far it is clear (the direct line's when it was tried, as the
-    // one aimed at the point); a mesh route that fails refuses it as the
-    // mesh does, with its own status and fields. Nothing moves on a refusal. Only the
-    // character's own walk (the caller's to ensure): a vehicle or a
+    // A refusal answers with the direct line's last clear point when the
+    // direct line was tried (Swim::Answer: path_incomplete, `swim`), whatever
+    // later leg failed: it is the line aimed at the point from where the body
+    // is. Otherwise a swim line that is not clear refuses the move as
+    // path_incomplete, `swim`, with how far it is clear, and a mesh route
+    // that fails refuses it as the mesh does, with its own status and fields.
+    // The audit names the leg that failed. Nothing moves on a refusal. Only
+    // the character's own walk (the caller's to ensure): a vehicle or a
     // possessed unit walks or flies by its own flags. World thread.
     bool Manager::ResolveWater(Unit* mover, float x, float y, float z, bool force, PathResolve& out, Json::Writer& a)
     {
@@ -4485,6 +4515,47 @@ namespace WrathBench
                 return true;
             }
         }
+        // The direct line's refusal stands for a later leg's when it was
+        // tried (Swim::Answer); the audit keeps which leg failed.
+        auto fail = [&](Swim::Leg leg, char const* name, Swim::Line const& line) {
+            if (Swim::Answer(triedDirect, leg) == Swim::Leg::Direct)
+            {
+                a.Add("failedLeg", name);
+                return refuse(direct, "direct");
+            }
+            return refuse(line, name);
+        };
+
+        bool usedGroundZ = false, usedMeshZ = false;
+        float groundZ = z;
+        // A mesh refusal acted on as it stands, wherever the route began: a
+        // ledge to fall from (the SDK judges it, and force takes it) or a door
+        // shut across the route (it opens); not a climb or a foot under the
+        // ground.
+        auto offer = [](PathResolve const& p) {
+            return p.hasDoor || (p.status && std::strcmp(p.status, "drop") == 0 && p.hasDrop && p.dropDz < 0.0f && !p.hasSurfaceZ);
+        };
+
+        // Along the floor between the water and dry land, from where the body
+        // is to the point itself, when the water lifts none of it to the
+        // surface; into the water, only a route that ends at the point.
+        if (plan.walk)
+        {
+            PathResolve w = ResolvePath(mover, x, y, z, false, &usedGroundZ, &groundZ, force, &usedMeshZ);
+            bool const dry = w.waterPoints == 0;
+            bool const reaches = !f.targetBelow || (!w.points.empty()
+                && std::sqrt((w.points.back().x - x) * (w.points.back().x - x) + (w.points.back().y - y) * (w.points.back().y - y)
+                    + (w.points.back().z - z) * (w.points.back().z - z)) <= Swim::ARRIVE_YARDS);
+            if (dry && (!w.status ? reaches : offer(w) && !f.targetBelow))
+            {
+                out = std::move(w);
+                a.Add("outcome", out.status ? "mesh" : "ok").Add("leg", "walk").Add("pointCount", (uint64_t)out.points.size());
+                if (out.status)
+                    a.Add("status", out.status);
+                return true;
+            }
+            a.Add("walk", !dry ? "lifted" : w.status ? w.status : "short");
+        }
 
         // Up to the surface over the start.
         WbVec up = start;
@@ -4493,17 +4564,20 @@ namespace WrathBench
             up.z = Swim::HoldZ(atStart, height);
             Swim::Line const rise = PlanSwim(mover, start, up);
             if (!rise.clear)
-                return triedDirect ? refuse(direct, "direct") : refuse(rise, "ascend");
+                return fail(Swim::Leg::Ascend, "ascend", rise);
         }
 
         // The mesh between the surfaces: to the surface over the point when
         // it is under it, else to the point itself.
-        bool usedGroundZ = false, usedMeshZ = false;
-        float groundZ = z;
         PathResolve r = ResolvePath(mover, x, y, plan.dive ? atTarget.level : z, false, &usedGroundZ, &groundZ, force,
             &usedMeshZ, plan.ascend ? &up : nullptr);
         if (r.status)
         {
+            if (Swim::Answer(triedDirect, Swim::Leg::Mesh, offer(r)) == Swim::Leg::Direct)
+            {
+                a.Add("meshStatus", r.status);
+                return fail(Swim::Leg::Mesh, "mesh", direct);
+            }
             out = std::move(r);
             a.Add("outcome", "mesh").Add("status", out.status);
             return true;
@@ -4522,7 +4596,7 @@ namespace WrathBench
             WbVec const hold{ end.x, end.y, Swim::Deep(atEnd, height) ? Swim::HoldZ(atEnd, height) : end.z };
             Swim::Line const dive = PlanSwim(mover, hold, target);
             if (!dive.clear)
-                return refuse(dive, "dive");
+                return fail(Swim::Leg::Dive, "dive", dive);
             end.z = hold.z;
             r.points.push_back(target);
             r.swimSegs.push_back(1);
@@ -4812,9 +4886,14 @@ namespace WrathBench
             {
                 out.hasReached = true;
                 out.reachedX = fp.reached.x; out.reachedY = fp.reached.y; out.reachedZ = fp.reached.z;
+                // A line refused where it is in water is refused where the
+                // flight swims (PlaceFlyer): its last clear point is one the
+                // body swims at, and the refusal is a swim line's (`swim`).
+                out.swim = Swim::Swims(LiquidAt(mover, fp.reached.x, fp.reached.y, fp.reached.z), fp.reached.z,
+                    mover->GetCollisionHeight());
             }
             Audit(*s, "action", Json::Writer().Add("op", "move_flight_leg").Add("moveId", moveId)
-                .Add("status", out.status ? out.status : "ok")
+                .Add("status", out.status ? out.status : "ok").Add("swim", out.swim)
                 .Add("flightSpeed", (double)mover->GetSpeed(MOVE_FLIGHT)).Str());
         };
 
@@ -7340,7 +7419,7 @@ namespace WrathBench
             // In 3D when the route ends on a swim line: a dive or a swim up
             // ends where x,y may never have changed.
             bool const swimEnd = !m.swimSegs.empty() && m.swimSegs.back() != 0;
-            if (swimEnd ? mover->GetExactDist(m.destX, m.destY, m.destZ) < 2.5f : mover->GetExactDist2d(m.destX, m.destY) < 2.5f)
+            if (swimEnd ? mover->GetExactDist(m.destX, m.destY, m.destZ) < Swim::ARRIVE_YARDS : mover->GetExactDist2d(m.destX, m.destY) < 2.5f)
                 FinishMove(s, m.doorStop ? "path_incomplete" : "arrived");
             else if (nowMs > m.stopDeadlineMs)
                 FinishMove(s, "interrupted");
