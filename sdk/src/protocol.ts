@@ -988,8 +988,9 @@ export const moveResultDataSchema = z.looseObject({
   /**
    * `path_incomplete` only: a move to or from a point under the surface of
    * water was refused at planning because its straight swim line through
-   * open water is clear only as far as `reachedPos`. Absent from a module
-   * that predates it.
+   * open water is clear only as far as `reachedPos`, or a flown line was,
+   * with `reachedPos` in the water where the flight swims. Absent from a
+   * module that predates it.
    */
   swim: z.boolean().optional(),
 });

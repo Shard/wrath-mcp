@@ -1367,7 +1367,8 @@ export type MoveResult =
       /**
        * `path_incomplete` only: a move to or from a point under the water's
        * surface, refused at planning because its straight swim line through
-       * open water is clear only as far as `reachedPos`.
+       * open water is clear only as far as `reachedPos`; or a flown line
+       * refused in the water, where the flight swims.
        */
       readonly swim?: boolean;
       /** What the status means and what to try next. See `MOVE_HINTS`. */

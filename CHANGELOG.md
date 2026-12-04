@@ -717,6 +717,37 @@ Wire protocol: unchanged, `1`. Every wire change below is an addition.
 
 ### Fixed
 
+- Water is read as the server reads a unit in it. The module read liquid
+  with `Map::GetLiquidData`, which takes an indoor model under the point
+  first whatever lies between, so a lake bed over a cave with water of its
+  own read as dry: at the Coilfang Reservoir a route across the lake ran
+  along its bed with those points unraised, and the drop guard refused the
+  step back up to the surface ("the route climbs a 42.7-yard step"), forced
+  or not. Every liquid read now asks the one the server makes of a unit at
+  that position (`Map::GetFullTerrainStatusForPosition`, behind
+  `Unit::IsInWater`, the swim auras and the breath timer), which takes the
+  water of the floor nearest under the point: the lake's for its bed, and a
+  cave's own, or none, for a cave under it. A route point within half a yard
+  under the terrain is read on it. Over a hole in the terrain, where the
+  read has no bed, a route point is crossed at the surface only where the
+  water over it is open up to the surface hold: a drain's grate at the
+  surface, its roofed floor where it is.
+- A move from under the surface that is refused answers with the direct
+  line's last clear point whenever that line was tried. It answered with the
+  last leg it tried instead, a dive from the mesh's route's end or the
+  mesh's own refusal, at points the line toward the request never passes. A
+  ledge to fall from or a door shut across the mesh's route still answers as
+  itself; the audit's `move_swim` names the leg that failed (`failedLeg`).
+- A swimmer under the surface bound for dry land walks out along the floor
+  when the mesh reaches it from where the body is without surfacing, and a
+  walker goes back in the same way: out of the Coilfang drain into the dry
+  tunnel past it, where the swim straight up ran into the drain's roof, and
+  from the tunnel back onto the drain's floor, where the dive from the
+  surface over it did. Otherwise it swims up first, or dives from the
+  surface, as before (`leg: "walk"` in the audit).
+- A flown line refused in the water, where the flight swims, carries
+  `swim: true` beside `flight: true`, and `moveTo`'s hint is the swim line's
+  ("Swim round it in straight legs …") rather than "Fly higher".
 - Movement in water is a client's. A swimmer could not go under the
   surface: a `move_to` to a point below it arrived at the surface (the
   navmesh's water polygons are the surface, and the walker held every

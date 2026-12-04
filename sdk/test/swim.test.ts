@@ -108,8 +108,9 @@ describe("a swim refused at planning", () => {
   });
 
   test("a mesh refusal inside a move through water is the mesh's own, told as before", async () => {
-    // The module sets swim only on a refused swim line: the route between
-    // the surfaces failing answers as the mesh does (a drop, a path_incomplete).
+    // The module sets swim only on a refused swim line: from the shore, where
+    // no direct line was tried, the route between the surfaces failing
+    // answers as the mesh does (a drop, a path_incomplete).
     const stub = startStub({ onConnect: () => frames([...loginSequence, selfCreate]) });
     const client = await inWorld(stub, selfCreate.seq);
     const pending = client.moveTo(target);
@@ -119,6 +120,22 @@ describe("a swim refused at planning", () => {
     expect(r).toMatchObject({ ok: false, status: "path_incomplete" });
     expect(r).not.toHaveProperty("swim");
     expect(r.hint).toStartWith("the walkable mesh has no continuous route to (606.0, 6916.0)");
+    client.close();
+    await stub.stop();
+  });
+
+  test("a flown line refused in the water carries swim and the swim line's hint, not the flight's", async () => {
+    // The flight swims where its line enters the water, and the module marks
+    // a line refused there as a swim line's (`swim` beside `flight`).
+    const fly = flightState(20, true, true);
+    const stub = startStub({ onConnect: () => frames([...loginSequence, selfCreate, fly]) });
+    const client = await inWorld(stub, fly.seq);
+    const pending = client.moveTo(target, { fly: true });
+    await untilAction(stub, "move_to");
+    push(stub, moveResult(90, 1, "path_incomplete", { reachedPos, flight: true, swim: true }));
+    const r = await pending;
+    expect(r).toMatchObject({ ok: false, status: "path_incomplete", reachedPos, flight: true, swim: true, hint: LINE });
+    expect(r.hint).not.toContain("Fly higher");
     client.close();
     await stub.stop();
   });
