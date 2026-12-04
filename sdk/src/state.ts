@@ -743,8 +743,10 @@ export interface SelfState extends UnitFieldsState {
    * mount where flying is allowed, a flight form: `SMSG_MOVE_SET_CAN_FLY`),
    * which `moveTo(p, { fly: true })` needs; and whether the body is in the
    * air after a flight that ended there, hovering, where every move flies
-   * until one lands it and a dismount would drop it from that height. From
-   * the module's `WB_FLIGHT_STATE`; undefined until the first one.
+   * until one lands it and a dismount would drop it from that height (never
+   * in water: a flight that enters water swims, and the server takes a
+   * flying mount there as it does a client's). From the module's
+   * `WB_FLIGHT_STATE`; undefined until the first one.
    */
   canFly: Observed<boolean> | undefined;
   airborne: Observed<boolean> | undefined;

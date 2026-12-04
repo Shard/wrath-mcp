@@ -1184,8 +1184,10 @@ export interface MoveToOptions {
    * is allowed, a flight form: `state.self.canFly`). Without it the character
    * walks, and a ground refusal stays a refusal, unless it is already in the
    * air after a flight that ended there (`state.self.airborne`), when every
-   * move flies. A flight ends on the ground when the point is on it, else in
-   * the air, hovering, until a flight lands it. Refused `cannot_fly` for a
+   * move flies. A flight ends on the ground when the point is on it, in the
+   * water swimming where its line enters water (the server then takes a
+   * flying mount as it does a client's), else in the air, hovering, until a
+   * flight lands it. Refused `cannot_fly` for a
    * character that cannot fly; nothing is sent.
    */
   fly?: boolean;
@@ -1313,6 +1315,7 @@ export type MoveResult =
       readonly nearest?: undefined;
       readonly mover?: undefined;
       readonly flight?: undefined;
+      readonly swim?: undefined;
       /** Why the target resolved to nothing, and what to pass instead. */
       readonly hint: string;
     }
@@ -1361,6 +1364,13 @@ export type MoveResult =
        * surface instead.
        */
       readonly surfaceZ?: number;
+      /**
+       * A move to or from a point under the water's surface, refused at
+       * planning: with `path_incomplete`, the straight swim line through open
+       * water is clear only as far as `reachedPos`; with another status, the
+       * route between the water's surfaces failed as the mesh's does.
+       */
+      readonly swim?: boolean;
       /** What the status means and what to try next. See `MOVE_HINTS`. */
       readonly hint?: string;
     };
@@ -1445,6 +1455,8 @@ export const MOVE_HINTS: Readonly<Record<string, (point: MovePoint, data: MoveRe
   path_incomplete: (p, d) =>
     d.door !== undefined
       ? doorHint(p, d)
+      : d.swim === true
+      ? swimLineHint(p, d)
       : d.flight === true
       ? `the straight flight line to (${fmtXY(p)}, z ${p.z.toFixed(1)}) runs into terrain or a building` +
         (d.reachedPos ? `; it is clear as far as reachedPos (${fmtXY(d.reachedPos)}, z ${d.reachedPos.z.toFixed(1)})` : "") +
@@ -1496,6 +1508,37 @@ export const MOVE_HINTS: Readonly<Record<string, (point: MovePoint, data: MoveRe
 /** The wire's door as the result carries it: the fields it names, nothing the wire may add. */
 function moveDoor(d: NonNullable<MoveResultData["door"]>): MoveDoor {
   return { guid: d.guid, entry: d.entry, x: d.x, y: d.y, z: d.z };
+}
+
+/**
+ * A swim through open water the module refused at planning (`swim`): the
+ * straight line to a point under the surface, or up to the surface over a
+ * body under it, runs into something solid or out of the water, and
+ * `reachedPos` is how far it is clear. What a swimmer there does: go round
+ * in straight legs, with the breath bar in mind. Proposed wording, for the
+ * operator's approval.
+ */
+export function swimLineHint(p: MovePoint, d: MoveResultData): string {
+  const r = d.reachedPos;
+  return (
+    `the straight swim line to (${fmtXY(p)}, z ${p.z.toFixed(1)}) runs into rock, a wall or the bed, or out of the water` +
+    (r ? `; it is clear as far as reachedPos (${fmtXY(r)}, z ${r.z.toFixed(1)})` : "") +
+    `. Swim round it in straight legs through open water, one moveTo each. Under the surface the breath bar runs ` +
+    `(state.self.mirrorTimers).`
+  );
+}
+
+/**
+ * A move to or from a point under the water's surface whose route between
+ * the surfaces failed as the mesh's does (`swim` beside another status): the
+ * mesh's own hint is about walkable ground, which a point in open water is
+ * not, so this says what a swim needs instead. Proposed wording.
+ */
+export function swimRouteHint(p: MovePoint, status: string): string {
+  return (
+    `(${fmtXY(p)}, z ${p.z.toFixed(1)}) is reached by swimming, and no route reaches the water's surface between ` +
+    `you and it (${status}). Swim to it in straight lines from water you are in, or get to the surface above it first.`
+  );
 }
 
 /** How a shut door's hint begins (`doorHint`), so a merged tally line can tell it (`mergeHintText`). */
@@ -4499,7 +4542,9 @@ const JUMP_REFUSALS: Readonly<Record<string, string>> = {
   rooted: "you are rooted and cannot jump until it wears off. Nothing was sent.",
   stunned: "you are stunned (state.self.stunned) and cannot jump until it wears off. Nothing was sent.",
   in_flight: "the server is moving you (a flight path, a charge); jump once it has put you down. Nothing was sent.",
-  swimming: "you are swimming; a swimmer cannot jump. Nothing was sent.",
+  swimming:
+    "you are swimming, and a swimmer's jump key swims up: moveTo a point above you in the water, or on the shore, " +
+    "to rise. Nothing was sent.",
   on_transport: "you are aboard a transport or a vehicle; jump once off it. Nothing was sent.",
   controlling: "you control another unit (state.self.control); it does not jump. Nothing was sent.",
 };
@@ -5868,6 +5913,12 @@ export class WrathClient {
     // it open or end a stretch of those refusals.
     if (status === "path_incomplete" && data.door !== undefined) {
       return doorHint(point, data, this.state.nearby.get(data.door.guid)?.name?.value);
+    }
+    // A swim the module refused: the line's hint, or the swim's reading of a
+    // failed route between the surfaces. Neither the flight note nor the
+    // unstuck() pointer: open water is not ground a character is stranded on.
+    if (data.swim === true) {
+      return status === "path_incomplete" ? swimLineHint(point, data) : swimRouteHint(point, status);
     }
     const recipe =
       (status === "target_off_mesh" ? transportDockHint(this.state, point) : undefined) ??
@@ -9340,9 +9391,15 @@ export class WrathClient {
     if (status_(data) === "drop" && options.force !== true) {
       dropJudgement = judgeDrop(this.state, data);
       if (dropJudgement.take) {
-        extras.push(dropJudgement.note);
+        const took = dropJudgement.note;
         event = await issue(true);
         data = event.data as MoveResultData;
+        // The forced re-issue refused another step (a climb, a foot under the
+        // ground): that verdict is the answer, in its own words. The first
+        // judgement is about a drop that was not taken, and force was already
+        // spent, so neither its note nor its offer of force is said.
+        if (status_(data) === "drop") dropJudgement = undefined;
+        else extras.push(took);
       }
     }
     const status: MoveStatus = data.status;
@@ -9484,6 +9541,7 @@ export class WrathClient {
       ...(data.dz !== undefined ? { dz: data.dz } : {}),
       ...(data.surfaceZ !== undefined ? { surfaceZ: data.surfaceZ } : {}),
       ...(nearest !== undefined ? { nearest } : {}),
+      ...(data.swim === true ? { swim: true } : {}),
       ...(hint !== undefined ? { hint } : {}),
     };
     if (refusedUnmoved(data)) {

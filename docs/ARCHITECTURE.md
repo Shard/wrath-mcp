@@ -233,7 +233,10 @@ periodic heartbeats, a `MSG_MOVE_SET_FACING` at each turn of the route and
 run speed, into the stock movement handlers. In water deeper than the server's
 swim threshold it swims instead (`MSG_MOVE_START_SWIM`/`MSG_MOVE_STOP_SWIM`, the
 swim flag and pitch, swim speed, the body under the surface rather than at the
-route's z), from the server's own liquid status. The module answers
+route's z), from the server's own liquid status; a point under the surface is
+reached in straight swim lines through open water, judged by that liquid read
+and line of sight, which the mesh (its water polygons are the surface) does
+not cover, and the character's own flight swims where its line enters water. The module answers
 `SMSG_TIME_SYNC_REQ` itself, a world tick later, on a clock of the session's
 own, as a client's is, so the core translates its movement times to server
 time. It answers each forced speed change and movement-state change (water

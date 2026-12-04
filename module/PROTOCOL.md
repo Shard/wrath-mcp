@@ -655,6 +655,45 @@ spell says so), and swimming-only checks apply. Outside a move the flag on a
 (`Player::IsInWater`); a move starts from that record and sends the transition
 first if the character's position now says otherwise.
 
+Under the surface. A client's swimmer goes where it points, down and up as
+well as across, and the server takes whatever position its packets carry
+while the swim flag is on; the mesh does not cover it (its water polygons are
+the surface). So a ground move of the character's own with an end under the
+surface (lower than the surface hold by more than 1y, in water deep enough to
+swim; nothing changes for a move whose ends are both at or above the surface)
+is swum in straight lines through open water:
+
+- from where the body swims, one line to the point, or to the surface hold
+  over it for a point at or near the surface, when it is clear;
+- else the mesh's route between the surface hold over the start and the
+  surface over the point, with the line straight up to the surface first when
+  the body is under it, and the dive straight down from the route's end after
+  it when the point is under it.
+
+A line is clear when, at every 4y along it and at its end, the body swims in
+the liquid the server reads there (`Map::GetLiquidData` at the body's z and
+collision height: more than 75% of the height under the surface and not in
+the bed, so the line stays in one body of water and never rises out of it),
+and nothing solid stands between one clear sample and the next at mid-body
+(`Map::isInLineOfSight` over models and game objects, as a flown line is
+judged). The terrain is not read beside it: the liquid read finds none under
+the ground, and a dungeon's way in under a lake bed is a WMO's water, under
+the terrain and not in it. On a line the body is where the line puts it,
+never above the surface hold, swimming throughout at `GetSpeed(MOVE_SWIM)`,
+the packets pitched along the line (`MSG_MOVE_SET_PITCH` where the pitch
+changes, as a client reports its own, and level again on the mesh's walk);
+the drop guard does not judge a line (a swimmer dives and rises), the door
+test does. A route that ends on a line arrives when the server's position is
+within 2.5y of its end in 3D. A line that is not clear refuses the move as
+`path_incomplete` with `reachedPos` its last clear sample (the direct line's
+when it was tried) and `swim: true`, nothing moved; a route between the
+surfaces that fails refuses it with the mesh's own status and `swim: true`.
+The breath timer is the server's, from the body's depth, and its bars reach
+the client as ever (`SMSG_START_MIRROR_TIMER`); the module adds no limit of
+its own. A ghost is swum the same way: the core gives it water walking at
+release (`Player::BuildPlayerRepop`) and no breath timer while dead, and
+nothing server-side stops it under the surface.
+
 Walk time. At dispatch the module adds up how long its own walker will take
 over the route, `etaMs`, reported beside `pathLength` on the dispatch ack,
 `WB_MOVE_PROGRESS` and `WB_MOVE_RESULT`, so a caller can judge a move by time rather than by
@@ -749,8 +788,8 @@ puts in the layout, the line's own slope (level within ±90°; a possessed
 flyer's flight is pitched the same way). Areatriggers are tested along it:
 the character itself travels. A flight whose point lies on solid ground
 (terrain, vmap or a game object's floor within 1y under or over it) lands
-there, its stop carrying no `FLYING`; any other ends in the air, water
-included, and the body hovers: every packet and ack carries
+there, its stop carrying no `FLYING`; one whose line is in water swims
+(below); any other ends in the air, and the body hovers: every packet and ack carries
 `FLYING | CAN_FLY` and a level pitch until a flight lands it, a teleport
 or a new world puts it down, or the server takes can-fly away. Then it
 falls, as a client's body falls: the can-fly ack is its last packet in the
@@ -767,6 +806,24 @@ or `MSG_MOVE_START_SWIM` into deep water. The landing is served as
 `falling` (acked with `moveId` alone, nothing sent), `face` is refused
 `409 falling` and `stop` sends nothing: a packet with no fall clock would
 move the server's fall start (`Player::UpdateFallInformationIfNeed`).
+
+A flight that enters water swims, as a client's flyer does: where its line
+is in water deep enough to swim (the body more than 75% of its collision
+height under the surface, the server's liquid read), the module clears
+`airborne` and sends `MSG_MOVE_START_SWIM` with `MOVEMENTFLAG_SWIMMING` and
+no `FLYING` (a body is in the water or in the air, never both), and the leg
+goes on along its line at the swim speed, swimming. The server then does to
+it what it does to a client's swimmer: `Player::SetInWater`, on the flag
+(`WorldSession::ProcessMovementInfo`), and the terrain-status update, which
+returns early for a flying unit (`Unit::ProcessTerrainStatusUpdate`) and so
+read nothing while the packets said `FLYING`, remove the auras whose spells
+end on entering water (`AURA_INTERRUPT_FLAG_NOT_ABOVEWATER`: nearly every
+flying mount and both flight forms) and can-fly with them, which costs no
+fall, since the body is not in the air. Where the line rises out of the water
+again the body flies on with `MSG_MOVE_STOP_SWIM` and `FLYING` while it can
+still fly; one that cannot stays at the surface, and the walk stops there,
+`interrupted`. A flight that ends in water ends swimming: no hover, and
+`airborne` false.
 
 #### stop
 
@@ -845,7 +902,7 @@ flying mount, move_to "Flying"), `in_flight` (on a taxi flight or a
 server spline: a charge, a scripted jump), `stunned` (StunnedFor),
 `rooted`, `moving` (a
 walk is running: stop first, as for `face`), `swimming` (a swimmer's jump
-key rises in the water, which is not modelled), `on_transport` (aboard a
+key swims up; a `move_to` to a point above does that), `on_transport` (aboard a
 transport or a vehicle seat: the arc is not carried by the deck).
 
 #### Single-opcode actions (quest/combat extension)
@@ -1869,13 +1926,13 @@ session's own identity). Their `opcodeId`s are outside the real opcode range.
 | opcode | id | `data` fields |
 |---|---|---|
 | `WB_MOVE_PROGRESS` | 0xFF02 | `{ "moveId": <number>, "pos": { "x","y","z","o" }, "pathLength": <f>, "etaMs": <u64>, "mover": <guid-string>?, "flight": true? }` — at most 1/s while moving; `mover` only on a walk of another unit (a vehicle, a possessed unit: "Vehicles and possession"), whose position `pos` then is, and `flight` only when the leg is flown (that unit's, or the character's own: move_to, "Flying"); `pathLength` is the length in yards of the route the move walks (the resolved polyline, 3D), and `etaMs` how long the module's walker takes over it at the speeds it read at dispatch (move_to, "Walk time"), both the same on every event of the move; `etaMs` is absent when no speed could be read |
-| `WB_MOVE_RESULT` | 0xFF01 | `{ "moveId": <number>, "status": <str>, "pos": { "x","y","z","o" }, "meshZ": <f?>, "reachedPos": { "x","y","z" }? }` — `meshZ` only on `arrived` when the mesh z differed from the request; `reachedPos` on `path_incomplete` and `drop`; `"pathLength": <f>` and `"etaMs": <u64>` on the verdict of any move that was dispatched and walked (a refusal at planning has neither), the route's length in yards and its walk time as on `WB_MOVE_PROGRESS`; `"dz": <f>, "target": { "x","y","z" }` only on `drop`, plus `"safeFall": <u32>` when the character's own fall-height reduction (`SPELL_AURA_SAFE_FALL`, the client's buff frame) is non-zero, and `"surfaceZ": <f>` only when the step's foot lies under the ground surface at its x,y (the step is then refused forced or not); `"nearest": { "x","y","z" } | null` only on `target_off_mesh` (the walkable mesh point nearest the request within 20y, or `null` when none is); `"door": { "guid": <guid-string>, "entry": <u32>, "x","y","z" }` only on a `path_incomplete` at a door the server holds shut, that door and its position (`path_incomplete` below); `"onTransport": { "guid": <guid-string>, "entry": <u32> }` when the character ended the move aboard a transport; `"mover": <guid-string>` on any verdict of a walk of another unit (and on `controlling`, the unit the core holds), with `pos` that unit's, and `"flight": true` when the leg was flown, that unit's or the character's own ("Vehicles and possession"; move_to, "Flying") |
+| `WB_MOVE_RESULT` | 0xFF01 | `{ "moveId": <number>, "status": <str>, "pos": { "x","y","z","o" }, "meshZ": <f?>, "reachedPos": { "x","y","z" }? }` — `meshZ` only on `arrived` when the mesh z differed from the request; `reachedPos` on `path_incomplete` and `drop`; `"pathLength": <f>` and `"etaMs": <u64>` on the verdict of any move that was dispatched and walked (a refusal at planning has neither), the route's length in yards and its walk time as on `WB_MOVE_PROGRESS`; `"dz": <f>, "target": { "x","y","z" }` only on `drop`, plus `"safeFall": <u32>` when the character's own fall-height reduction (`SPELL_AURA_SAFE_FALL`, the client's buff frame) is non-zero, and `"surfaceZ": <f>` only when the step's foot lies under the ground surface at its x,y (the step is then refused forced or not); `"nearest": { "x","y","z" } | null` only on `target_off_mesh` (the walkable mesh point nearest the request within 20y, or `null` when none is); `"door": { "guid": <guid-string>, "entry": <u32>, "x","y","z" }` only on a `path_incomplete` at a door the server holds shut, that door and its position (`path_incomplete` below); `"onTransport": { "guid": <guid-string>, "entry": <u32> }` when the character ended the move aboard a transport; `"mover": <guid-string>` on any verdict of a walk of another unit (and on `controlling`, the unit the core holds), with `pos` that unit's, and `"flight": true` when the leg was flown, that unit's or the character's own ("Vehicles and possession"; move_to, "Flying"); `"swim": true` on a refusal at planning of a move to or from a point under the water's surface (move_to, "Under the surface"): with `path_incomplete` the straight swim line is clear only as far as `reachedPos`, with another status the route between the surfaces failed |
 | `WB_RIDE_PROGRESS` | 0xFF05 | `{ "transportGuid": <guid-string>, "transportEntry": <u32>, "pos": { "x","y","z","o" } }` — at most 1/s while the character rides a transport and is not walking; the server-side position the transport carried it to |
 | `WB_TRANSPORT_PROGRESS` | 0xFF06 | `{ "guid": <guid-string>, "entry": <u32>, "pos": { "x","y","z","o" }, "progressMs": <u32>, "periodMs": <u32?>, "docked": <bool?>, "inRange": <bool?> }` — at most 1/s per session, one per transport on the character's map whose create block the session has received and that is within the map's visibility range of the character in 2D, measured to the box the core keeps around the car's model (`GameObjectModel::GetBounds`: axis-aligned around the model turned by its facing, so larger than the model on a car turned off the axes; the box boarding tests) where its model is loaded and to its position otherwise (`Map::GetVisibilityRange()`, the core's `Visibility.Distance.*` for the map — 100y on continents and 170y in instances by default — the distance the core sends every other object at; transports alone are sent map-wide) or is carrying it; a transport that leaves the range gets one last report with `"inRange": false` and no `docked` (its position as it left), then none until it is back: the car's current position on its `TransportAnimation.dbc` path (what a client animates locally from `pathProgress`), the clock and period, and `docked` when the keyframe segment the clock is on has no displacement (the car is dwelling at a platform; absent for transports without an animation path) |
 | `WB_AREATRIGGER` | 0xFF04 | `{ "triggerId": <u32>, "moveId": <number>, "pos": { "x","y","z","o" } }` — the character entered an `AreaTrigger.dbc` volume and `CMSG_AREATRIGGER` was sent for it (see below); `moveId` is the `move_to` that crossed into it, 0 when no move did (a taxi landing, a transport carrying the character, a teleport's arrival) |
 | `WB_PORTALS` | 0xFF0A | `{ "mapId": <u32>, "portals": [{ "triggerId": <u32>, "x", "y", "z", "toMap": <u32>, "toMapName"?: <str>, "toInstanceType"?: <u32> }] }` — the map-transition portals in view: every `AreaTrigger.dbc` volume on the character's map whose `areatrigger_teleport` row leads to another map, within the map's visibility range of the character in 2D (`Map::GetVisibilityRange()`, the range `WB_TRANSPORT_PROGRESS` uses). `x`,`y`,`z` is the volume's centre from the client's DBC; `toMap` is the map it leads to, named and typed from the client's `Map.dbc` as on `WB_AREA` (both absent for a map the table has no row for); the arrival point is never served. Tested at most once a second and sent only when the set or the map changes, the whole current set each time (`[]` once the last one is out of range); sent again after a reattach's `WB_SESSION_STATE`. A dungeon entrance is scenery and a trigger volume, never an object, so nothing else names it |
 | `WB_SELF_MOVE` | 0xFF09 | `{ "opcode": "MSG_MOVE_FALL_LAND", "cause": "taxi_landing", "pos": { "x","y","z","o" }, "fromZ": <f> }` — a movement packet the module sent for the character outside any `move_to`, as a client's own physics would: the drop from a taxi flight's last spline point (`fromZ`) to the ground under it (`pos`), cause `taxi_landing`, see "Taxi landing" below; and the landing of an arc ("Arcs", below): cause `jump` (the `jump` action), `knockback` (a knockback the server sent), or `fall` (the server took can-fly away mid-air, move_to "Flying"), `fromZ` the height it left from, `opcode` `MSG_MOVE_START_SWIM` when it came down in deep water |
-| `WB_FLIGHT_STATE` | 0xFF0C | `{ "canFly": <bool>, "airborne": <bool> }` — the flight state this client holds (move_to, "Flying"): `canFly` the server's word for the character's own guid (`SMSG_MOVE_SET_CAN_FLY` / `SMSG_MOVE_UNSET_CAN_FLY`), `airborne` its body in the air after a flight that ended there. Sent when either changes, at every `SMSG_NEW_WORLD` and `SMSG_LOGIN_VERIFY_WORLD` (both false until the server restates can-fly), and in the reattach replay before `WB_REPLAY_DONE` |
+| `WB_FLIGHT_STATE` | 0xFF0C | `{ "canFly": <bool>, "airborne": <bool> }` — the flight state this client holds (move_to, "Flying"): `canFly` the server's word for the character's own guid (`SMSG_MOVE_SET_CAN_FLY` / `SMSG_MOVE_UNSET_CAN_FLY`), `airborne` its body in the air after a flight that ended there (never in water: a flight that enters water swims, move_to "Flying"). Sent when either changes, at every `SMSG_NEW_WORLD` and `SMSG_LOGIN_VERIFY_WORLD` (both false until the server restates can-fly), and in the reattach replay before `WB_REPLAY_DONE` |
 | `WB_AREA` | 0xFF07 | `{ "mapId": <u32>, "mapName"?: <str>, "instanceType"?: <u32>, "zoneId": <u32>, "zoneName": <str>, "areaId": <u32>, "areaName": <str> }` — the zone and subzone the character is in, named as the client names them, and the map it is on with the client's `Map.dbc` name and `InstanceType` for it (0 the open world, 1 a party dungeon, 2 a raid, 3 a battleground, 4 an arena; both absent when the table has no row for the map, never a guessed 0); once when the character enters the world and once per change of either area id, of the map or of the instance, whatever moved it (walking, a teleport, a map transfer). A transfer always sends one, with the new map's `mapId` and `instanceType`, even when both area ids stay the same: the Deadmines portal does, the mine outside on map 0 and map 36 inside being zone and area 1581 alike. See "Zone and area" below. |
 | `WB_TALENT_TREE` | 0xFF08 | the class talent frame, the answer to the `talent_tree` action; shape under "Spellbook, cooldowns, talents" below |
 | `WB_SESSION_STATE` | 0xFF03 | `{ "character": <str>, "guid": <guid-string>, "inWorld": true, "map": <n>, "x": <f>, "y": <f>, "z": <f>, "o": <f>, "level": <n>, "mapName"?, "instanceType"?, "zoneId", "zoneName", "areaId", "areaName", "replay"?: true }` — emitted once per WS subscribe to an already-in-world session and once per same-token `POST /session` on such a session; a subscribe that asked with `replay=1` gets it with `replay: true` and the reattach replay after it, on that socket alone (reattach semantics in the `/events` section above). Strictly client-visible facts: what `SMSG_LOGIN_VERIFY_WORLD` plus the session's own identity would carry, plus the same map and zone/area fields as `WB_AREA` so a reattached client starts where the stream cannot re-emit. |
@@ -1980,6 +2037,9 @@ at the top of this document.
   so the agent can route around or approach from another side; its z can be
   a level away from the request (a search that ran out on a hillside over a
   tunnel). Nothing moved.
+  A move to or from a point under the water's surface answers the same way
+  when its straight swim line is not clear (move_to, "Under the surface"):
+  `reachedPos` its last clear sample, `swim: true`, nothing moved.
   A door the server holds shut ends a route the same way. The mmaps are
   built without game objects, so the mesh routes through a doorway whatever
   its door's state; a walked route (not a flown leg, which line of sight
@@ -2959,6 +3019,19 @@ its request is (within the smooth path's slop, above) logs
 `op: "move_end_slop"` after the drop guard has settled the step, with its
 `status` (`ok`, or the guard's verdict) and `to`, the request as resolved;
 the walk itself ends at that x,y at the start's z.
+A ground move with an end under the water's surface (move_to, "Under the
+surface") logs `op: "move_swim"` with `startBelow`, `targetBelow`,
+`startSwims`, `targetSwims`, `collisionHeight`, `outcome` (`ok`, `refused`
+for a line that is not clear, or `mesh` with its `status` for a failed route
+between the surfaces) and `leg` (`direct`, `mesh_dive`, `ascend_mesh`,
+`ascend_mesh_dive`, or on a refusal the line refused: `direct`, `ascend`,
+`dive`), with `judged` (the samples read) and, refused, `reached`. A flight
+entering or leaving water logs its `MSG_MOVE_START_SWIM` /
+`MSG_MOVE_STOP_SWIM` as a `move_pkt` with cause `flight_water`, one that
+meets the surface unable to fly logs `op: "move_flight_water"` with
+`surfaced: true` and its stop with cause `surfaced`, and a flight that ends
+in water logs `move_flight_end` with `swimming: true`. A pitch change while
+swimming logs its `MSG_MOVE_SET_PITCH` with `pitch`.
 A ground route with a door near it (a `GAMEOBJECT_TYPE_DOOR` with a
 collision model within 20y of the route's extent; the door test under
 `path_incomplete`) logs `op: "move_door"` at planning with `shut` (whether
