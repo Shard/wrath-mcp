@@ -2596,7 +2596,12 @@ namespace WrathBench
     // any type), for Swim's arithmetic: valid when it found liquid with its
     // level over its bed. Under the bed, or under the terrain where no WMO
     // floor is (the grid read answers only for a z at or above the ground,
-    // GridTerrainData::GetLiquidData), it finds none. World thread.
+    // GridTerrainData::GetLiquidData), it finds none. Over a hole in the
+    // terrain (a lake's drain, the mouth of a tunnel a WMO fills) the grid
+    // read has no ground (GridTerrainData::getHeight answers INVALID_HEIGHT
+    // in a hole) and fills the bed with that: the water is bottomless to it,
+    // and the WMO's own walls and floor are line of sight's to judge
+    // (PlanSwim), so the bed is taken as none. World thread.
     static Swim::Liquid LiquidAt(Unit* mover, float x, float y, float z)
     {
         Swim::Liquid l;
@@ -2604,10 +2609,11 @@ namespace WrathBench
         if (!map)
             return l;
         LiquidData const liquid = map->GetLiquidData(mover->GetPhaseMask(), x, y, z, mover->GetCollisionHeight(), {});
-        l.valid = liquid.Status != LIQUID_MAP_NO_WATER && liquid.Level > INVALID_HEIGHT && liquid.DepthLevel > INVALID_HEIGHT
-            && liquid.Level > liquid.DepthLevel;
+        bool const bed = liquid.DepthLevel > INVALID_HEIGHT;
+        l.valid = liquid.Status != LIQUID_MAP_NO_WATER && liquid.Level > INVALID_HEIGHT
+            && (!bed || liquid.Level > liquid.DepthLevel);
         l.level = liquid.Level;
-        l.bed = liquid.DepthLevel;
+        l.bed = bed ? liquid.DepthLevel : Swim::NO_BED;
         return l;
     }
 
@@ -4428,7 +4434,7 @@ namespace WrathBench
     // A line that is not clear refuses the move as path_incomplete, `swim`,
     // with how far it is clear (the direct line's when it was tried, as the
     // one aimed at the point); a mesh route that fails refuses it as the
-    // mesh does, `swim` beside it. Nothing moves on a refusal. Only the
+    // mesh does, with its own status and fields. Nothing moves on a refusal. Only the
     // character's own walk (the caller's to ensure): a vehicle or a
     // possessed unit walks or flies by its own flags. World thread.
     bool Manager::ResolveWater(Unit* mover, float x, float y, float z, bool force, PathResolve& out, Json::Writer& a)
@@ -4499,7 +4505,6 @@ namespace WrathBench
         if (r.status)
         {
             out = std::move(r);
-            out.swim = true;
             a.Add("outcome", "mesh").Add("status", out.status);
             return true;
         }

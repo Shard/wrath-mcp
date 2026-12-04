@@ -986,10 +986,10 @@ export const moveResultDataSchema = z.looseObject({
   /** The leg was flown: a flying mover's straight line, judged against the client's own geometry. */
   flight: z.boolean().optional(),
   /**
-   * A move to or from a point under the surface of water was refused at
-   * planning: the straight swim line through open water stops at `reachedPos`
-   * (`path_incomplete`), or the route between the water's surfaces failed as
-   * the mesh's does (its own status). Absent from a module that predates it.
+   * `path_incomplete` only: a move to or from a point under the surface of
+   * water was refused at planning because its straight swim line through
+   * open water is clear only as far as `reachedPos`. Absent from a module
+   * that predates it.
    */
   swim: z.boolean().optional(),
 });

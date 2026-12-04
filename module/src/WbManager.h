@@ -622,7 +622,7 @@ namespace WrathBench
             DoorStopRec door;
             // A move through water under its surface (ResolveWater): per
             // segment of `points`, 1 for a straight swim line (MoveState::
-            // swimSegs); `swim` on the verdict when such a move is refused.
+            // swimSegs); `swim` on the verdict when such a line is not clear.
             std::vector<uint8_t> swimSegs;
             bool swim{false};
             // The route is planned from `from` rather than the mover's own

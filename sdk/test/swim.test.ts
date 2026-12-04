@@ -10,7 +10,7 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import { connect, MOVE_HINTS, swimLineHint, swimRouteHint, type WrathClient } from "../src/client";
+import { connect, mergeHintText, MOVE_HINTS, swimLineHint, type WrathClient } from "../src/client";
 import { moveResultDataSchema } from "../src/protocol";
 import { frames, loginSequence, SELF_GUID, selfCreate } from "./fixtures";
 import { startStub, type StubServer } from "./server";
@@ -29,9 +29,7 @@ const LINE =
   "the straight swim line to (606.0, 6916.0, z -48.5) runs into rock, a wall or the bed, or out of the water; it is " +
   "clear as far as reachedPos (605.2, 6913.8, z -31.5). Swim round it in straight legs through open water, one moveTo " +
   "each. Under the surface the breath bar runs (state.self.mirrorTimers).";
-const ROUTE =
-  "(606.0, 6916.0, z -48.5) is reached by swimming, and no route reaches the water's surface between you and it " +
-  "(target_off_mesh). Swim to it in straight lines from water you are in, or get to the surface above it first.";
+const UNSTUCK = 'With no way out, unstuck() is the game\'s "I\'m stuck".';
 
 const moveResult = (seq: number, moveId: number, status: string, extra: Record<string, unknown> = {}) =>
   frame(seq, "WB_MOVE_RESULT", { moveId, status, pos, ...extra });
@@ -58,15 +56,15 @@ describe("the swim hints", () => {
     expect(MOVE_HINTS.path_incomplete!(target, d)).toBe(LINE);
   });
 
-  test("a route between the surfaces that failed says a swim reaches the point", () => {
-    expect(swimRouteHint(target, "target_off_mesh")).toBe(ROUTE);
-  });
-
-  test("both fit the harness block's 320 characters at world-sized coordinates", () => {
+  test("fits the harness block's 320 characters at world-sized coordinates", () => {
     const far = { x: -11200.5, y: -10950.5, z: -1140.5 };
     const d = { moveId: 1, status: "path_incomplete", pos, reachedPos: { x: -11210.5, y: -10960.25, z: -1261.5 }, swim: true } as never;
     expect(swimLineHint(far, d).length).toBeLessThanOrEqual(320);
-    expect(swimRouteHint(far, "path_incomplete").length).toBeLessThanOrEqual(320);
+  });
+
+  test("a merged tally line never puts the unstuck() pointer onto a swim line's hint", () => {
+    const mesh = `the walkable mesh has no continuous route to (1.0, 2.0). Route around (a road, a ramp, a door) or approach from another side. ${UNSTUCK}`;
+    expect(mergeHintText(mesh, LINE)).toBe(LINE);
   });
 
   test("the wire's swim parses, and a result without it has none", () => {
@@ -93,14 +91,34 @@ describe("a swim refused at planning", () => {
     await stub.stop();
   });
 
-  test("a failed route between the surfaces keeps the mesh's status, told as a swim", async () => {
+  test("a swim line refused after a mesh refusal gets no unstuck() pointer from the tally, and opens no stretch", async () => {
+    const stub = startStub({ onConnect: () => frames([...loginSequence, selfCreate]) });
+    const client = await inWorld(stub, selfCreate.seq);
+    const first = client.moveTo({ x: -300, y: -400, z: 14 });
+    await untilAction(stub, "move_to");
+    push(stub, moveResult(90, 1, "path_incomplete", { reachedPos: { x: -280, y: -390, z: 14 } }));
+    expect((await first).hint).toEndWith(UNSTUCK);
+    const second = client.moveTo(target);
+    await untilAction(stub, "move_to", 2);
+    push(stub, moveResult(91, 2, "path_incomplete", { reachedPos, swim: true }));
+    expect((await second).hint).toBe(LINE);
+    expect(client.drainActionHints()).toMatchObject([{ action: "moveTo", status: "path_incomplete", hint: LINE }]);
+    client.close();
+    await stub.stop();
+  });
+
+  test("a mesh refusal inside a move through water is the mesh's own, told as before", async () => {
+    // The module sets swim only on a refused swim line: the route between
+    // the surfaces failing answers as the mesh does (a drop, a path_incomplete).
     const stub = startStub({ onConnect: () => frames([...loginSequence, selfCreate]) });
     const client = await inWorld(stub, selfCreate.seq);
     const pending = client.moveTo(target);
     await untilAction(stub, "move_to");
-    push(stub, moveResult(90, 1, "target_off_mesh", { nearest: null, swim: true }));
+    push(stub, moveResult(90, 1, "path_incomplete", { reachedPos: { x: 590, y: 6880, z: 18.3 } }));
     const r = await pending;
-    expect(r).toMatchObject({ ok: false, status: "target_off_mesh", swim: true, hint: ROUTE });
+    expect(r).toMatchObject({ ok: false, status: "path_incomplete" });
+    expect(r).not.toHaveProperty("swim");
+    expect(r.hint).toStartWith("the walkable mesh has no continuous route to (606.0, 6916.0)");
     client.close();
     await stub.stop();
   });

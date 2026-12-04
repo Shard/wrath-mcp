@@ -731,12 +731,13 @@ Wire protocol: unchanged, `1`. Every wire change below is an addition.
   along it (`MSG_MOVE_SET_PITCH` where the pitch changes), at swim speed,
   with the swimming flag; such a segment is no ledge to the drop guard. A
   line that runs into rock or the bed, or out of the water, refuses the move
-  as `path_incomplete` with `reachedPos` where it is clear, and a failed
-  route between the surfaces refuses it with the mesh's own status; either
-  carries `swim: true` (additive on wire protocol `1`, and on `MoveResult`),
-  and its hint says to swim round in straight legs and that the breath bar
-  runs (`state.self.mirrorTimers`, already served). Moves at or above the
-  surface are unchanged. Audited as `op: "move_swim"`.
+  as `path_incomplete` with `reachedPos` where it is clear and `swim: true`
+  (additive on wire protocol `1`, and on `MoveResult`), and its hint says to
+  swim round in straight legs and that the breath bar runs
+  (`state.self.mirrorTimers`, already served), with neither the flight note
+  nor the unstuck() pointer; a failed route between the surfaces refuses it
+  as the mesh does. Moves at or above the surface are unchanged. Audited as
+  `op: "move_swim"`.
 - A flight that enters water swims, so the server treats the mount as it
   treats a client's. The character's own flight sent `FLYING` on every
   packet, in the water too, and never the swim flag, so the core's two

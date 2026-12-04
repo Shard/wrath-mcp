@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 
 namespace WrathBench
 {
@@ -50,11 +51,15 @@ namespace WrathBench
         // How finely a straight swim line is judged: one liquid read and
         // one line-of-sight query per this many yards, as a flown line is.
         inline constexpr float SAMPLE_YARDS = 4.0f;
+        // The bed of water over a hole in the terrain, which the server's
+        // grid read gives none: bottomless to the swim test, so only line of
+        // sight stops a line there.
+        inline constexpr float NO_BED = -std::numeric_limits<float>::infinity();
 
         // The server's liquid read at a point (Map::GetLiquidData): `valid`
         // when it found liquid with its surface (`level`) over its bed
-        // (`bed`, the ground or a WMO floor under it). Nothing else of the
-        // read is judged.
+        // (`bed`, the ground or a WMO floor under it, or NO_BED over a hole
+        // in the terrain). Nothing else of the read is judged.
         struct Liquid
         {
             bool valid{false};

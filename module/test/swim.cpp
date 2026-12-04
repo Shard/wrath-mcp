@@ -42,6 +42,9 @@ static constexpr float HEIGHT = 2.0f;
 static Swim::Liquid const LAKE{ true, 20.0f, -78.0f };
 static Swim::Liquid const DRY{};
 static Swim::Liquid const SHALLOWS{ true, 20.0f, 19.0f };
+// The same lake over its drain, a hole in the terrain: the grid read has no
+// ground there, so no bed.
+static Swim::Liquid const DRAIN{ true, 20.0f, Swim::NO_BED };
 
 static void Depths()
 {
@@ -66,6 +69,10 @@ static void Depths()
     Check(Swim::Below(LAKE, -73.0f, HEIGHT), "a way in at the lake's bottom is under the surface");
     Check(!Swim::Below(LAKE, 25.0f, HEIGHT), "a point over the lake is not");
     Check(!Swim::Below(DRY, -73.0f, HEIGHT), "a point under dry land is not water at all");
+    // Over a hole in the terrain the water is bottomless to the read.
+    Check(Swim::Deep(DRAIN, HEIGHT) && Near(Swim::HoldZ(DRAIN, HEIGHT), 18.45f), "a drain is deep, its hold under the surface");
+    Check(Swim::Swims(DRAIN, -48.5f, HEIGHT) && Swim::Below(DRAIN, -48.5f, HEIGHT), "a tunnel's mouth in a drain is under the surface");
+    Check(!Swim::Swims(DRAIN, 19.0f, HEIGHT), "but not above the swim threshold");
     // A mounted body is taller: its hold is deeper.
     Check(!Swim::Below(LAKE, 16.0f, 4.0f) && Swim::Below(LAKE, 14.0f, 4.0f), "a taller body's hold is deeper");
 }

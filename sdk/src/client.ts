@@ -1365,10 +1365,9 @@ export type MoveResult =
        */
       readonly surfaceZ?: number;
       /**
-       * A move to or from a point under the water's surface, refused at
-       * planning: with `path_incomplete`, the straight swim line through open
-       * water is clear only as far as `reachedPos`; with another status, the
-       * route between the water's surfaces failed as the mesh's does.
+       * `path_incomplete` only: a move to or from a point under the water's
+       * surface, refused at planning because its straight swim line through
+       * open water is clear only as far as `reachedPos`.
        */
       readonly swim?: boolean;
       /** What the status means and what to try next. See `MOVE_HINTS`. */
@@ -1521,25 +1520,15 @@ function moveDoor(d: NonNullable<MoveResultData["door"]>): MoveDoor {
 export function swimLineHint(p: MovePoint, d: MoveResultData): string {
   const r = d.reachedPos;
   return (
-    `the straight swim line to (${fmtXY(p)}, z ${p.z.toFixed(1)}) runs into rock, a wall or the bed, or out of the water` +
+    `${SWIM_HINT_HEAD} to (${fmtXY(p)}, z ${p.z.toFixed(1)}) runs into rock, a wall or the bed, or out of the water` +
     (r ? `; it is clear as far as reachedPos (${fmtXY(r)}, z ${r.z.toFixed(1)})` : "") +
     `. Swim round it in straight legs through open water, one moveTo each. Under the surface the breath bar runs ` +
     `(state.self.mirrorTimers).`
   );
 }
 
-/**
- * A move to or from a point under the water's surface whose route between
- * the surfaces failed as the mesh's does (`swim` beside another status): the
- * mesh's own hint is about walkable ground, which a point in open water is
- * not, so this says what a swim needs instead. Proposed wording.
- */
-export function swimRouteHint(p: MovePoint, status: string): string {
-  return (
-    `(${fmtXY(p)}, z ${p.z.toFixed(1)}) is reached by swimming, and no route reaches the water's surface between ` +
-    `you and it (${status}). Swim to it in straight lines from water you are in, or get to the surface above it first.`
-  );
-}
+/** How a swim line's hint begins (`swimLineHint`), so a merged tally line can tell it (`mergeHintText`). */
+const SWIM_HINT_HEAD = "the straight swim line";
 
 /** How a shut door's hint begins (`doorHint`), so a merged tally line can tell it (`mergeHintText`). */
 const DOOR_HINT_HEAD = "a closed door";
@@ -1604,10 +1593,12 @@ const UNSTUCK_POINTER = 'With no way out, unstuck() is the game\'s "I\'m stuck".
  * earlier one's: the newer text, still ending on the unstuck() pointer when
  * the earlier one carried it, so the line that holds a stretch's first
  * refusal keeps the sentence the later ones leave off. Wherever lines merge.
- * Never onto a shut door's (`doorHint`): unstuck() is not the way through one.
+ * Never onto a shut door's (`doorHint`) or a refused swim line's
+ * (`swimLineHint`): unstuck() is not the way through either.
  */
 export function mergeHintText(older: string, newer: string): string {
   return older.includes(UNSTUCK_POINTER) && !newer.includes(UNSTUCK_POINTER) && !newer.startsWith(DOOR_HINT_HEAD)
+    && !newer.startsWith(SWIM_HINT_HEAD)
     ? `${newer} ${UNSTUCK_POINTER}`
     : newer;
 }
@@ -5914,12 +5905,11 @@ export class WrathClient {
     if (status === "path_incomplete" && data.door !== undefined) {
       return doorHint(point, data, this.state.nearby.get(data.door.guid)?.name?.value);
     }
-    // A swim the module refused: the line's hint, or the swim's reading of a
-    // failed route between the surfaces. Neither the flight note nor the
-    // unstuck() pointer: open water is not ground a character is stranded on.
-    if (data.swim === true) {
-      return status === "path_incomplete" ? swimLineHint(point, data) : swimRouteHint(point, status);
-    }
+    // A swim line the module refused: the line's hint, with neither the
+    // flight note nor the unstuck() pointer, since open water is not ground a
+    // character is stranded on; nor does it open or end a stretch of those
+    // refusals.
+    if (status === "path_incomplete" && data.swim === true) return swimLineHint(point, data);
     const recipe =
       (status === "target_off_mesh" ? transportDockHint(this.state, point) : undefined) ??
       (status === "drop" && judged !== undefined ? dropRefusalHint(point, data, judged) : undefined) ??
