@@ -191,6 +191,8 @@ possible no-op is never reported as success. The non-success answers:
   `didnt_kill`, `locked`, …; `LOOT_ERROR_NAMES`) and nothing left open.
 - `{ ok: false, status: "not_opened", reason, hint }`: a chest none of the
   Opening spells fits.
+- `{ ok: false, status: "locked", keys, lockpick, hint }`: a chest flagged
+  locked, and no fitting key carried; nothing was sent.
 - Silence still throws `EventTimeoutError`.
 
 A chest-type game object goes the way a client opens one (`docs/CONTRACTS.md`,
@@ -198,6 +200,14 @@ the action contract): the helper casts the lock's Opening spell at it and sends
 the store/money/release sequence itself once the window arrives.
 `interact(guid)` on a chest is refused with `{ status: "chest" }` and a hint,
 because the ack it would return means nothing.
+
+A locked door or button, and a chest flagged locked, take what a client gives
+them: the module refuses a plain use, and an Opening spell an open hand works,
+with `409 locked` and what the lock takes (`module/PROTOCOL.md`, `interact`).
+`interact` and `lootCorpse` then use a fitting key the character carries, in
+the bags or on the keyring, the way a client does (`use_item` of the key aimed
+at the object, checked by the server against the lock), and without one answer
+`{ status: "locked", keys, lockpick, hint }`.
 
 `questsAvailableFrom` asks an NPC what it offers right now and returns
 `{ ok: true, quests: [...] }`; an empty list is an answer, not an error. It
