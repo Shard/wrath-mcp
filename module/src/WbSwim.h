@@ -249,6 +249,21 @@ namespace WrathBench
             return p;
         }
 
+        // A surface swim the mesh refused: the body swims where it is and
+        // the point is in water deep enough to swim, neither under the
+        // surface (Choose gives it the mesh's route), and the mesh has no
+        // route there (`meshRefused`: its water is pieces with no link between
+        // them, a seam where a wall or an arch stands over the water). Then
+        // the same straight line the direct leg swims, from where the body is
+        // to the surface hold over the point, judged the same way; the mesh's
+        // refusal stands when the line is not clear. Blackfathom's flooded
+        // temple: a swimmer 17 yards from the next piece of its pool was
+        // refused the route its own water had.
+        inline bool Across(Facts const& f, bool meshRefused)
+        {
+            return meshRefused && f.startSwims && f.targetSwims && !f.startBelow && !f.targetBelow;
+        }
+
         // Which leg's refusal a move through water answers with when none of
         // its legs carries it. The direct line, when it was tried: it was
         // aimed at the point from where the body is, so its last clear point

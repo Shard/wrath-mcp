@@ -2665,6 +2665,44 @@ namespace WrathBench
         });
     }
 
+    // A surface swim the mesh refused (Swim::Across): the direct leg's own
+    // straight line, from where the body is to the surface hold over the
+    // point, judged as PlanSwim judges every line. `out` becomes the line
+    // when it is clear; otherwise the mesh's refusal in `out` stands. True
+    // when the line was tried, for the move_swim audit row (leg `across`).
+    // The character's own walk only.
+    bool Manager::SwimAcross(Unit* mover, float x, float y, float z, PathResolve& out, Json::Writer& a)
+    {
+        if (!out.status || out.hasDoor || out.swim
+            || (std::strcmp(out.status, "path_incomplete") != 0 && std::strcmp(out.status, "target_off_mesh") != 0))
+            return false;
+        float const height = mover->GetCollisionHeight();
+        WbVec const start{ mover->GetPositionX(), mover->GetPositionY(), mover->GetPositionZ() };
+        Swim::Liquid const atStart = LiquidAt(mover, start.x, start.y, start.z);
+        Swim::Liquid const atTarget = LiquidAt(mover, x, y, z);
+        Swim::Facts f;
+        f.startSwims = Swim::Swims(atStart, start.z, height);
+        f.startBelow = Swim::Below(atStart, start.z, height);
+        f.targetBelow = Swim::Below(atTarget, z, height);
+        f.targetSwims = Swim::Deep(atTarget, height) && z <= atTarget.level + SWIM_SURFACE_TOLERANCE;
+        if (!Swim::Across(f, true))
+            return false;
+        WbVec const to{ x, y, std::min(z, Swim::HoldZ(atTarget, height)) };
+        Swim::Line const line = PlanSwim(mover, start, to);
+        a.Add("leg", "across").Add("meshStatus", out.status).Add("judged", line.judged)
+            .Add("outcome", line.clear ? "ok" : "refused");
+        if (!line.clear)
+        {
+            a.Raw("reached", Json::Writer().Add("x", (double)line.reached.x).Add("y", (double)line.reached.y)
+                .Add("z", (double)line.reached.z).Str());
+            return true;
+        }
+        out = PathResolve{};
+        out.points = { start, to };
+        out.swimSegs = { 1 };
+        return true;
+    }
+
     // How finely WalkEtaMs classifies a route: one WaterPoseAt per this many
     // yards of polyline (at least one per segment), at the middle of each
     // stretch. TickMover reclassifies every tick, so a stretch's pace can be
@@ -4969,7 +5007,13 @@ namespace WrathBench
                 if (mover == player && ResolveWater(mover, x, y, z, force, r, swimAudit))
                     Audit(*s, "action", swimAudit.Str());
                 else
+                {
                     r = ResolvePath(mover, x, y, z, !guid.empty(), &usedGroundZ, &groundZ, force, &usedMeshZ);
+                    // A swimmer the mesh refused water it could swim to (its
+                    // water's pieces unlinked): the straight line across.
+                    if (mover == player && SwimAcross(mover, x, y, z, r, swimAudit))
+                        Audit(*s, "action", swimAudit.Str());
+                }
                 if (usedGroundZ)
                     Audit(*s, "action", Json::Writer().Add("op", "move_ground_z").Add("moveId", moveId)
                         .Add("unitTarget", !guid.empty()).Add("z", (double)z).Add("groundZ", (double)groundZ).Str());
