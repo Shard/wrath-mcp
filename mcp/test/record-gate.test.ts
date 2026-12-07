@@ -109,6 +109,13 @@ describe("events", () => {
     expect(gate().gate("events", { ...base, killerGuid: SELF, self: true })).toEqual({ ...base, killerGuid: SELF, self: true });
   });
 
+  test("a creature's health passes; a health row on a player's guid is never written", () => {
+    const row: EventRow = { ts: 1, kind: "health", guid: CREATURE, entry: 4101, hpPct: 62 };
+    expect(gate().gate("events", row)).toEqual(row);
+    expect(gate().gate("events", { ...row, guid: FOREIGN })).toBeNull();
+    expect(gate().gate("events", { ...row, guid: OWN })).toBeNull();
+  });
+
   test("with no index of the deployment, every other player is foreign", () => {
     const g = new WriteGate();
     g.setSelf(SELF);

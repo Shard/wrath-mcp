@@ -65,6 +65,17 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Added
 
+- **A creature's health in view, recorded (`events` `health`).** Each
+  creature of rank 1 or above that the session's client has in view gets a
+  row, by guid and entry, at each change of its health in whole percent:
+  read off the unit updates the client already holds, a first reading only
+  when it is hurt and alive, never a player, a pet or a unit a player owns
+  or charms. Until now a creature's health reached the record only as the
+  character's selected target, so a program that attacks and casts by guid
+  left no reading of the boss it fought. Additive in `wrath-session/1`; the
+  readings have a buffer of their own, so a stalled drain never costs a kill
+  or a death, and the inspector's event feed leaves them out. Nothing a
+  model sees changes, and the module does not.
 - **The keyring in `state.bag()`.** `bag().keyring` lists the keys on the
   keyring, which a client shows beside the bags, as rows like `items`' at
   bag 255 and the keyring slot (86-117); they stay out of `items`,

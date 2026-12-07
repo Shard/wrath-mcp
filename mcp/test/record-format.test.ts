@@ -159,6 +159,17 @@ describe("what the format refuses", () => {
     expect(validateRow("events", { ts: 1, kind: "kill", victimGuid: PLAYER, self: true, member: true }).ok).toBe(false);
   });
 
+  test("a health row: a creature's guid and a whole percent", () => {
+    const creature = String((0xf130n << 48n) | (4101n << 24n) | 9n);
+    const pet = String((0xf140n << 48n) | (900n << 24n) | 3n);
+    const row = { ts: 1, kind: "health", guid: creature, entry: 4101, hpPct: 38 };
+    expect(validateRow("events", row).ok).toBe(true);
+    expect(validateRow("events", { ...row, guid: PLAYER }).ok).toBe(false);
+    expect(validateRow("events", { ...row, guid: pet }).ok).toBe(false);
+    expect(validateRow("events", { ...row, hpPct: 38.5 }).ok).toBe(false);
+    expect(validateRow("events", { ...row, hpPct: 101 }).ok).toBe(false);
+  });
+
   test("a ring that outlived its session, and a file that is not a segment", async () => {
     const dir = await plant("closed");
     const live = await plant("live");

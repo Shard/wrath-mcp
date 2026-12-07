@@ -40,7 +40,7 @@ const T0 = 1_760_000_000_000;
 const ZONE = 9101;
 const AREA = 9111;
 
-function rig(opts: { cap?: number } = {}) {
+function rig(opts: { cap?: number; healthCap?: number } = {}) {
   const events = new EventStream({ url: "ws://worldserver:8086/events", token: "t", reconnect: false });
   const state = new StateCache({ seed: { guid: "7", name: "Fenwick" } });
   // The client's own order: the cache folds first, the recorder (subscribed
@@ -51,7 +51,7 @@ function rig(opts: { cap?: number } = {}) {
     state.apply(e);
   });
   let clock = T0;
-  const rec = new EventsRecorder({ state, events, now: () => clock, pollMs: 60_000, ...(opts.cap !== undefined ? { cap: opts.cap } : {}) });
+  const rec = new EventsRecorder({ state, events, now: () => clock, pollMs: 60_000, ...(opts.cap !== undefined ? { cap: opts.cap } : {}), ...(opts.healthCap !== undefined ? { healthCap: opts.healthCap } : {}) });
   let seq = 1;
   let ts = T0;
   /** One frame; `at` moves the stream's clock (and the test's, which never runs behind it). */
@@ -471,6 +471,145 @@ describe("events recorder: transitions latched off the event that carried them",
     r.selfFields({ health: 0 }, T0 + 1_000);
     r.groupList(["11"], "7", T0 + 1_100);
     expect(r.rows()).toEqual([]);
+  });
+});
+
+describe("events recorder: creature health", () => {
+  const BOSS = unitGuid(90639, 0x51);
+  const ADD = unitGuid(90640, 0x52);
+  const CRITTER = unitGuid(90641, 0x53);
+  const UNASKED = unitGuid(90642, 0x54);
+  const PET = unitGuid(90643, 0x55, 0xf140);
+  const THRALL = unitGuid(90644, 0x56);
+  const SUMMONED = unitGuid(90644, 0x57);
+  /** A rig in the world with three creature templates answered: a boss (rank 3), an elite (1) and a critter (0). */
+  const world = () => {
+    const r = rig();
+    r.enter({}, T0 + 100);
+    const rank = (entry: number, rank: number) =>
+      r.feed("SMSG_CREATURE_QUERY_RESPONSE", 0x61, { entry, found: true, name: "Invented", subname: "", type: 2, rank }, T0 + 200);
+    rank(90639, 3);
+    rank(90640, 1);
+    rank(90641, 0);
+    rank(90643, 1);
+    rank(90644, 1);
+    const create = (guid: string, fields: Record<string, unknown>, at: number) =>
+      r.feed("SMSG_UPDATE_OBJECT", 0xa9, { blocks: 1, objects: [{ update: "create", guid, objectType: "unit", pos: { x: 1, y: 2, z: 3, o: 0 }, fields }] }, at);
+    const values = (guid: string, fields: Record<string, unknown>, at: number) =>
+      r.feed("SMSG_UPDATE_OBJECT", 0xa9, { blocks: 1, objects: [{ update: "values", guid, fields }] }, at);
+    const gone = (guids: string[], at: number) => r.feed("SMSG_UPDATE_OBJECT", 0xa9, { blocks: 1, objects: [{ update: "outOfRange", guids }] }, at);
+    return { r, create, values, gone };
+  };
+  const health = (rows: EventRow[]) => rows.filter((x) => x.kind === "health");
+
+  test("a creature of rank 1 or above is written at each change of its whole percent, stamped with the update's time; full health first seen is no row", () => {
+    const { r, create, values } = world();
+    create(BOSS, { entry: 90639, health: 1000, maxHealth: 1000 }, T0 + 300);
+    r.rec.start();
+    r.rows();
+    values(BOSS, { health: 996 }, T0 + 1_000);
+    r.rec.poll();
+    expect(health(r.rows())).toEqual([]);
+    values(BOSS, { health: 931 }, T0 + 2_000);
+    values(BOSS, { health: 925 }, T0 + 2_400);
+    r.rec.poll();
+    values(BOSS, { health: 928 }, T0 + 3_000);
+    r.rec.poll();
+    values(BOSS, { health: 1000 }, T0 + 4_000);
+    r.rec.poll();
+    // Between polls only the newest reading is seen; the same percent twice is one row.
+    expect(health(r.rows())).toEqual([
+      { ts: T0 + 2_400, kind: "health", guid: BOSS, entry: 90639, hpPct: 93 },
+      { ts: T0 + 4_000, kind: "health", guid: BOSS, entry: 90639, hpPct: 100 },
+    ]);
+    r.rec.stop();
+  });
+
+  test("a creature first seen hurt is written at once; one first seen dead is not, and a death seen is", () => {
+    const { r, create, values } = world();
+    r.rec.start();
+    r.rows();
+    create(BOSS, { entry: 90639, health: 380, maxHealth: 1000 }, T0 + 1_000);
+    create(ADD, { entry: 90640, health: 0, maxHealth: 500 }, T0 + 1_000);
+    r.rec.poll();
+    values(BOSS, { health: 2 }, T0 + 2_000);
+    r.rec.poll();
+    values(BOSS, { health: 0 }, T0 + 3_000);
+    r.rec.poll();
+    // Alive at a sliver reads 1: 0 is only ever a dead creature.
+    expect(health(r.rows())).toEqual([
+      { ts: T0 + 1_000, kind: "health", guid: BOSS, entry: 90639, hpPct: 38 },
+      { ts: T0 + 2_000, kind: "health", guid: BOSS, entry: 90639, hpPct: 1 },
+      { ts: T0 + 3_000, kind: "health", guid: BOSS, entry: 90639, hpPct: 0 },
+    ]);
+    r.rec.stop();
+  });
+
+  test("never a creature of rank 0, one whose rank was never answered, a pet, or a unit someone owns or charms", () => {
+    const { r, create, values } = world();
+    r.rec.start();
+    r.rows();
+    create(CRITTER, { entry: 90641, health: 10, maxHealth: 20 }, T0 + 1_000);
+    create(UNASKED, { entry: 90642, health: 10, maxHealth: 20 }, T0 + 1_000);
+    create(PET, { entry: 90643, health: 10, maxHealth: 20, summonedByGuid: "7" }, T0 + 1_000);
+    create(THRALL, { entry: 90644, health: 10, maxHealth: 20, charmedByGuid: "12" }, T0 + 1_000);
+    r.rec.poll();
+    values(CRITTER, { health: 5 }, T0 + 2_000);
+    values(THRALL, { health: 5 }, T0 + 2_000);
+    r.rec.poll();
+    expect(health(r.rows())).toEqual([]);
+    r.rec.stop();
+  });
+
+  test("a creature another creature summoned is written: only a player's summon or charm is not", () => {
+    const { r, create } = world();
+    r.rec.start();
+    r.rows();
+    create(SUMMONED, { entry: 90644, health: 30, maxHealth: 40, summonedByGuid: BOSS }, T0 + 1_000);
+    r.rec.poll();
+    expect(health(r.rows())).toEqual([{ ts: T0 + 1_000, kind: "health", guid: SUMMONED, entry: 90644, hpPct: 75 }]);
+    r.rec.stop();
+  });
+
+  test("readings have a buffer of their own: past its cap the oldest readings go, never a kill", () => {
+    const r = rig({ cap: 4, healthCap: 3 });
+    r.enter({}, T0 + 100);
+    r.feed("SMSG_CREATURE_QUERY_RESPONSE", 0x61, { entry: 90640, found: true, name: "Invented", subname: "", type: 2, rank: 1 }, T0 + 200);
+    r.rec.start();
+    r.rows();
+    const values = (guid: string, fields: Record<string, unknown>, at: number) =>
+      r.feed("SMSG_UPDATE_OBJECT", 0xa9, { blocks: 1, objects: [{ update: "values", guid, fields }] }, at);
+    r.feed("SMSG_UPDATE_OBJECT", 0xa9, { blocks: 1, objects: [{ update: "create", guid: ADD, objectType: "unit", pos: { x: 1, y: 2, z: 3, o: 0 }, fields: { entry: 90640, health: 99, maxHealth: 100 } }] }, T0 + 300);
+    for (let i = 1; i <= 6; i++) {
+      values(ADD, { health: 99 - i }, T0 + 1_000 * i);
+      r.rec.poll();
+    }
+    const kill = r.feed("SMSG_PARTYKILLLOG", 0x1f5, { killerGuid: "7", victimGuid: ADD }, T0 + 7_000);
+    const d = r.rec.drain();
+    expect(d.rows.filter((x) => x.kind === "kill")).toEqual([{ ts: kill.ts, seq: kill.seq, kind: "kill", killerGuid: "7", victimGuid: ADD, entry: 90640, rank: 1, self: true, member: true }]);
+    expect(d.rows.filter((x) => x.kind === "health").map((x) => (x as { hpPct: number }).hpPct)).toEqual([95, 94, 93]);
+    expect(d.dropped).toBe(3);
+    r.rec.stop();
+  });
+
+  test("a creature that left view is forgotten: back in view, its first reading is new again", () => {
+    const { r, create, values, gone } = world();
+    r.rec.start();
+    r.rows();
+    create(ADD, { entry: 90640, health: 250, maxHealth: 500 }, T0 + 1_000);
+    r.rec.poll();
+    gone([ADD], T0 + 2_000);
+    r.rec.poll();
+    create(ADD, { entry: 90640, health: 250, maxHealth: 500 }, T0 + 3_000);
+    r.rec.poll();
+    values(ADD, { health: 500 }, T0 + 4_000);
+    r.rec.poll();
+    expect(health(r.rows()).map((x) => [x.ts, (x as { hpPct: number }).hpPct])).toEqual([
+      [T0 + 1_000, 50],
+      [T0 + 3_000, 50],
+      [T0 + 4_000, 100],
+    ]);
+    r.rec.stop();
   });
 });
 

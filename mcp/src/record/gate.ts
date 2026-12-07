@@ -114,7 +114,7 @@ export class WriteGate {
       case "nearby":
         return this.gateNearby(row as NearbyRow) as StreamRows[S] | null;
       case "events":
-        return this.gateEvents(row as EventRow) as StreamRows[S];
+        return this.gateEvents(row as EventRow) as StreamRows[S] | null;
       default:
         return this.gateCalls(row as CallRow) as StreamRows[S];
     }
@@ -220,8 +220,10 @@ export class WriteGate {
     return out;
   }
 
-  private gateEvents(row: EventRow): EventRow {
+  private gateEvents(row: EventRow): EventRow | null {
     if (row.kind === "group") return this.gateGroup(row);
+    // A creature's health: never a player's, whatever a recorder handed over.
+    if (row.kind === "health") return isPlayerGuid(row.guid) ? null : row;
     if (row.kind === "key") {
       const group = row.state.group;
       if (group === null) return row;
