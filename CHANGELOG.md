@@ -786,6 +786,22 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Fixed
 
+- A swimmer goes under what stands across its line. The swim across water
+  the mesh does not link (below) tried one straight line at the surface
+  hold, and in Blackfathom's flooded temple that line is never clear: a slab
+  lies on the pool between its two sides with its lip in the water, where a
+  line at the hold ends against it at mid-body and the same line half a yard
+  lower is open water. When the surface line is not clear the body now goes
+  straight down where it is, across, and straight up under the point, each
+  line judged as every swim line is, at a depth midway between the lower
+  surface hold and the higher bed of the two ends; the mesh's answer stands
+  when that is not clear either. The same swim is tried when the mesh would
+  end the walk at the reachable mesh nearest a point whose own piece is a
+  closed island (`move_end_reachable`): a swimmer bound for water deep
+  enough to swim was walked to the edge of its own piece, up to 7y short,
+  and told `arrived`. A point that is not such water keeps that answer.
+  Audited as `move_swim` leg `across` with `underZ`, and `meshStatus`
+  `end_reachable` for the second case.
 - A swimmer crosses between pieces of water the mesh does not link. A move
   between two points in water deep enough to swim, neither under the
   surface, took the mesh's route alone, and the mesh's water is its surface

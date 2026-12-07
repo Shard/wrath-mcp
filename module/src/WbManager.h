@@ -711,10 +711,12 @@ namespace WrathBench
         // is under the surface: the mesh's route (ResolvePath) is the move.
         // The audit row (op: move_swim) is written into `audit`.
         bool ResolveWater(Unit* mover, float x, float y, float z, bool force, PathResolve& out, Json::Writer& audit);
-        // A surface swim the mesh refused (Swim::Across): the direct leg's
-        // straight line to the surface hold over the point, which replaces
-        // the mesh's refusal in `out` when it is clear. True when the line
-        // was tried (the audit row is then worth writing), whatever it found.
+        // A surface swim the mesh has no route for (Swim::Across: it refused
+        // the move, or ended it at the nearest mesh the start reaches): the
+        // swim across to the surface hold over the point, the straight line
+        // or under what stands across it (Swim::Cross), which replaces the
+        // mesh's answer in `out` when it is clear. True when the swim was
+        // tried (the audit row is then worth writing), whatever it found.
         bool SwimAcross(Unit* mover, float x, float y, float z, PathResolve& out, Json::Writer& audit);
 
         // AreaTrigger.dbc as the client ships it: the
