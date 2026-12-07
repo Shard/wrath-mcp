@@ -712,9 +712,10 @@ describe("SpellCastResult names", () => {
       51: "moving",
       64: "not_mounted",
       67: "not_ready",
-      // The stance pair and the target's aura state: what a priest's spells
-      // are refused in the Spirit of Redemption's form (68) and on a target
-      // with Weakened Soul (111, `ExcludeTargetAuraSpell`).
+      // The stance pair and the target's aura state: 68 is answered only to
+      // a caster in a form (`SpellInfo::CheckShapeshift`, the mount check
+      // aside), and a target carrying an excluded aura, such as Weakened
+      // Soul under Power Word: Shield, is answered 111.
       68: "not_shapeshift",
       94: "only_shapeshift",
       97: "out_of_range",
