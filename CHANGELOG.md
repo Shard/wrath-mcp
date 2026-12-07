@@ -717,6 +717,26 @@ Wire protocol: unchanged, `1`. Every wire change below is an addition.
 
 ### Fixed
 
+- `interact` on a game object the server would ignore for range answers
+  `too_far` with the distance and the interaction helpers' hint, nothing
+  sent, where it acked `ok` and nothing happened in the world: the core
+  drops a `CMSG_GAMEOBJ_USE` from past the object's reach without a word
+  (`HandleGameObjectUseOpcode`). The reach is the core's own sphere, every
+  term of it served: the type's interaction distance (5y for a door, 5.5y
+  for a button), plus the object's size and the player's combat reach, each
+  by its scale, in three dimensions, with a yard of slack. Not judged, and
+  sent as before: an object flagged locked (the module's lock answer comes
+  first, and a key's use has its own reach), a transport or an object on
+  one, anything whose type, scale or position is unobserved, and anything
+  while in a vehicle. `openMailbox` still sends its use, since the mail
+  list's reach is the mailbox's model box.
+- A move's `too_far` to a point the caller's object puts on another map (a
+  `WorldPosition` such as another character's `state.self.position.value`,
+  `map` beside x, y, z) names no distance: the module measures the request
+  against where the character stands on its own map, so a point inside an
+  instance read thousands of yards from one outside it. The map is read
+  only for that; it is never sent, and a point with no map, or on the
+  character's own, is answered as before.
 - Water is read as the server reads a unit in it. The module read liquid
   with `Map::GetLiquidData`, which takes an indoor model under the point
   first whatever lies between, so a lake bed over a cave with water of its

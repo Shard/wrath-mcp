@@ -712,8 +712,17 @@ describe("SpellCastResult names", () => {
       51: "moving",
       64: "not_mounted",
       67: "not_ready",
+      // The stance pair and the target's aura state: 68 is answered only to
+      // a caster in a form (`SpellInfo::CheckShapeshift`, the mount check
+      // aside), and a target carrying an excluded aura, such as Weakened
+      // Soul under Power Word: Shield, is answered 111.
+      68: "not_shapeshift",
+      94: "only_shapeshift",
       97: "out_of_range",
       100: "reagents",
+      111: "target_aurastate",
+      137: "target_not_in_instance",
+      172: "custom_error",
       187: "unknown",
     };
     for (const [code, name] of Object.entries(pinned)) expect(spellCastResultName(Number(code))).toBe(name);

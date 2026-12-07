@@ -292,6 +292,23 @@ creature riding a transport (its position is where the transport was), any
 game object but a mailbox (its reach is its model's box), and anything while
 the character sits in a vehicle.
 
+A plain use of a game object is measured otherwise, and exactly: the core drops
+a `CMSG_GAMEOBJ_USE` from past a sphere round the object (the type's
+interaction distance, 5 y for a door and 5.5 y for a button, plus the object's
+size and the player's combat reach, each by its scale), and every term of it is
+served. So `interact` answers `{ ok: false, status: "too_far", distance, hint }`,
+nothing sent, a yard past that reach. An object flagged locked is left to the
+module's lock answer, which comes first (its key's use has a reach of its own),
+and a transport, an object on one, anything unobserved and anything while in a
+vehicle are sent as before.
+
+A move's `too_far` hint names the straight-line distance the module measured,
+from where the character stands on its own map. A point that carries a `map`
+of its own (a `WorldPosition`, such as another character's
+`state.self.position.value`) on another map is a distance across maps, which
+means nothing, so the hint names none. The map is never sent; a bare
+`{ x, y, z }` says nothing of its map, to the SDK or a client.
+
 The questgiver marker answers before the wire too. `acceptQuestFrom` and
 `questsAvailableFrom` refuse with `nothing_on_offer` when the NPC's marker says
 it offers nothing, and `turnInQuest` refuses with `not_ready` and the `marker`
