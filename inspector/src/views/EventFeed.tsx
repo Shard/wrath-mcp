@@ -15,11 +15,13 @@ export const FEED_MAX = 300;
 
 /** Row kinds that state a stream rather than report something happening. */
 const BOOKKEEPING = new Set(["key", "achievements_at_login", "spells_at_login"]);
+/** Row kinds that are readings, a row at each change: a fight's worth would push every event out of the feed. */
+const READINGS = new Set(["health"]);
 
 export function EventFeed(props: { client: InspectorClient; id: string; live: boolean; end?: number | null; rows?: (rows: RowWire[]) => void }) {
   const [rows, setRows] = createSignal<RowWire[]>([]);
   const add = (more: readonly RowWire[]): void => {
-    const next = [...rows(), ...more].sort((a, b) => a.ts - b.ts);
+    const next = [...rows(), ...more.filter((r) => !READINGS.has(r.kind))].sort((a, b) => a.ts - b.ts);
     setRows(next.slice(-FEED_MAX));
     props.rows?.(next);
   };

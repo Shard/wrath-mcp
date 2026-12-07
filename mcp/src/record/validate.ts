@@ -26,6 +26,7 @@ import {
   STREAMS,
   TRACE_CHAT_KINDS,
   TRACE_CHAT_MAX_CHARS,
+  creatureEntryOfGuid,
   isPlayerGuid,
   parseSegmentName,
   type SessionFile,
@@ -260,6 +261,14 @@ const eventRow = z.discriminatedUnion("kind", [
     self: z.boolean(),
     member: z.boolean(),
   }),
+  z.strictObject({
+    ts,
+    seq,
+    kind: z.literal("health"),
+    guid: guid.refine((g) => creatureEntryOfGuid(g) !== undefined, "a creature's guid: never a player's or a pet's"),
+    entry: num,
+    hpPct: num.refine((v) => Number.isInteger(v) && v >= 0 && v <= 100, "a whole percent"),
+  }),
 ]);
 
 // ------------------------------------------------------------------ calls
@@ -297,7 +306,7 @@ const ROW_SCHEMAS: Record<StreamName, { schema: z.ZodType; kinds: ReadonlySet<st
     schema: eventRow,
     kinds: new Set([
       "key", "zone", "area", "level", "death", "release", "resurrect", "taxi", "taxi_landed", "achievement", "achievements_at_login",
-      "spells_at_login", "spell", "talent", "trade", "quest", "group", "instance", "kill",
+      "spells_at_login", "spell", "talent", "trade", "quest", "group", "instance", "kill", "health",
     ]),
   },
   calls: { schema: callRow, kinds: new Set(["key", "call", "result", "actions", "move", "events"]) },

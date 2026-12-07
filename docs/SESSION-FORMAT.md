@@ -255,10 +255,26 @@ behind it.
 | `group` | `event` (`joined`, `changed`, `left`), `groupGuid?`, `leaderGuid?`, `members`, `foreign`, `count` | The party list changed. `count` includes the character and is 0 on `left`. |
 | `instance` | `event` (`entered`, `left`), `map`, `instanceType`, `from` | A map transfer whose instance type changed. |
 | `kill` | `killerGuid?`, `victimGuid`, `entry?`, `rank?`, `self`, `member` | A party kill log line for a victim of rank 1 or above. Never a player victim. |
+| `health` | `guid`, `entry`, `hpPct` | A creature of rank 1 or above in view, its health in whole percent, at each change. Never a player, a pet, or a unit anyone owns or charms. |
 
 "Once per recorder" means once per process that records: a restarted child or
 a resumed session states its baseline again, with a `key` row before it, so a
 reader never counts a baseline as a gain.
+
+**A creature's `health`** is what the client's unit frames read, from the
+update fields the server sends every client with the creature in view, for
+every creature of rank 1 or above (elite, rare elite, boss, rare) whose rank
+the creature query has answered. It is read off the cache once a second and
+written when the whole percent has changed, so a reading the next one
+superseded within the second is not kept. A creature's first reading is
+written only when it is hurt and alive: one first seen at full health, or as
+a corpse, writes nothing until it changes. 0 is only ever a dead creature;
+one alive at a sliver reads 1. A creature that leaves view is forgotten, and
+coming back is a first reading again. It is what says how far a fight at a
+creature got whatever the character had selected: `target` is the selected
+unit's alone, and a character that attacks and casts by guid has none. A
+raid of ten fighting a boss for three hours writes on the order of ten
+thousand rows per session, under a megabyte before compression.
 
 ## `calls`
 
@@ -353,6 +369,7 @@ These rules are applied at one place, the writer's gate
 | `trace` `chat` | The character's own lines; unchanged. |
 | `events` `group` | Own member guids are kept in `members`; the rest are counted in `foreign`. A foreign `leaderGuid` is left out. |
 | `events` `kill` | A foreign `killerGuid` is left out; `self` and `member` still say whose kill it was. |
+| `events` `health` | A creature's only: a row on a player's guid is not written. |
 | `calls` `move` | `target` is null, and `name` absent, for a foreign player. |
 | `calls` free text | Scrubbed, best-effort; below. |
 

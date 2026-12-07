@@ -17,13 +17,22 @@
  * frame seeds silently. A restarted child is a new recorder and states its
  * baseline again, behind a `key` row that says so.
  *
+ * Health is a third reading, of the creatures in view rather than the
+ * character: each creature of rank 1 or above (elite, rare elite, boss,
+ * rare), by guid, at each change of its health in whole percent
+ * (`pollHealth`). It is what says how far a fight at a boss got whatever the
+ * character had selected, since a program that attacks and casts by guid
+ * never sets one, and the selected target is the only other record of a
+ * creature's health. From the cache's unit updates, the ones the client
+ * draws its frames by; nothing is asked for it.
+ *
  * It reads the cache and broadcast subscriptions only: nothing here consumes
  * an event queue, sends anything, or is reachable from a snippet. Bounded
  * like the other recorders: past `cap` the oldest rows go and are counted.
  */
 
 import type { EventStream, StateCache } from "@wrathbench/sdk";
-import { emptyEventsState, type EventRow, type EventsState } from "./format";
+import { creatureEntryOfGuid, emptyEventsState, type EventRow, type EventsState } from "./format";
 import { PartyWatcher } from "./party-watch";
 import { DeathWatcher, FlightWatcher } from "./watchers";
 
@@ -78,6 +87,8 @@ export class EventsRecorder {
   private readonly talentRanks = new Map<number, number>();
   private talentsSeeded = false;
   private lastTradeTs: number | undefined;
+  /** Each watched creature in view, by guid: the health it was last written at, in whole percent. */
+  private readonly health = new Map<string, number>();
 
   constructor(o: EventsRecorderOptions) {
     this.state = o.state;
@@ -206,6 +217,32 @@ export class EventsRecorder {
     this.pollSpells();
     this.pollTalents();
     this.pollTrade();
+    this.pollHealth();
+  }
+
+  /**
+   * The health of each creature of rank 1 or above in view, a row at each
+   * change of its whole percent, stamped with the cache's own time for the
+   * update. A creature's first reading is written only when it is hurt and
+   * alive: one at full health, or a corpse, is no news, and a city's elite
+   * guards would otherwise each write a row whenever they came into view.
+   * Never a player, a pet, or a unit anyone owns or charms (a player's charm
+   * or summon included), and never one whose rank the creature query has not
+   * answered. A creature that left view is forgotten, so coming back is a
+   * first reading again.
+   */
+  private pollHealth(): void {
+    const seen = new Set<string>();
+    for (const obj of this.state.nearby.values()) {
+      const r = creatureHealth(obj, (entry) => this.state.creatures.get(entry)?.value.rank);
+      if (r === null) continue;
+      seen.add(obj.guid);
+      const last = this.health.get(obj.guid);
+      this.health.set(obj.guid, r.hpPct);
+      if (last === r.hpPct || (last === undefined && (r.hpPct === 0 || r.hpPct === 100))) continue;
+      this.push({ ts: r.ts, kind: "health", guid: obj.guid, entry: r.entry, hpPct: r.hpPct });
+    }
+    for (const guid of [...this.health.keys()]) if (!seen.has(guid)) this.health.delete(guid);
   }
 
   private pollQuests(): void {
@@ -301,4 +338,29 @@ export class EventsRecorder {
     this.lastTradeTs = trade.ts;
     this.push({ ts: trade.ts, seq: trade.seq, kind: "trade" });
   }
+}
+
+type CacheObject = StateCache["nearby"] extends ReadonlyMap<string, infer O> ? O : never;
+
+/**
+ * A creature's health as `pollHealth` writes it, or null for a unit it does
+ * not watch: a creature or vehicle by its guid (never a player or a pet),
+ * that nobody owns or charms, whose rank the creature query answered as 1 or
+ * above, with both health fields read. Whole percent, rounded; 0 only when
+ * the creature is dead, so one alive at a sliver reads 1.
+ */
+export function creatureHealth(obj: CacheObject, rankOf: (entry: number) => number | undefined): { entry: number; hpPct: number; ts: number } | null {
+  const type = obj.objectType?.value;
+  if (type !== undefined && type !== "unit") return null;
+  const packed = creatureEntryOfGuid(obj.guid);
+  if (packed === undefined) return null;
+  if (obj.ownerGuid?.value !== undefined || (obj.charmedByGuid?.value !== undefined && obj.charmedByGuid.value !== "0")) return null;
+  const entry = obj.entry?.value ?? packed;
+  const rank = rankOf(entry);
+  if (rank === undefined || rank < 1) return null;
+  const health = obj.fields.get("health");
+  const max = obj.fields.get("maxHealth");
+  if (health === undefined || max === undefined || max.value <= 0) return null;
+  const hpPct = health.value <= 0 ? 0 : Math.max(1, Math.min(100, Math.round((100 * health.value) / max.value)));
+  return { entry, hpPct, ts: Math.max(health.ts, max.ts) };
 }

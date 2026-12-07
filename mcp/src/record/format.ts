@@ -216,6 +216,9 @@ interface EventBase {
  *   session of the same deployment is never written: `members` holds the own
  *   ones and `foreign` counts the rest, `leaderGuid` and `killerGuid` are
  *   absent for a foreign player.
+ * - `health`: a creature of rank 1 or above in view, its health in whole
+ *   percent, at each change (`events-recorder.ts`, `pollHealth`). Never a
+ *   player, a pet, or a unit anyone owns or charms.
  */
 export type EventRow =
   | ({ kind: "key"; state: EventsState } & EventBase)
@@ -262,7 +265,8 @@ export type EventRow =
       self: boolean;
       /** The killer is this character or a member of its group. */
       member: boolean;
-    } & EventBase);
+    } & EventBase)
+  | ({ kind: "health"; guid: string; entry: number; hpPct: number } & EventBase);
 
 export type EventKind = EventRow["kind"];
 
