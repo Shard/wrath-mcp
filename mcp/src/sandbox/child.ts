@@ -1728,6 +1728,39 @@ const BIGINT_STRINGIFY_RE = /serialize\s+(a\s+)?BigInt/i;
 const BAG_ARRAY_METHOD_RE = /^[\w$.()[\]'"]*bag[\w$.()[\]'"]*\.(map|filter|find|forEach|some|every|reduce|flatMap|slice|sort)\b.* is not a function/i;
 const BAG_SHAPE_NOTE = "state.bag() returns { items, freeSlots, totalSlots, bags }; its rows are the items array";
 
+/**
+ * A snippet that did not parse, so none of it ran. A parse failure used to
+ * reach the model as `AggregateError: Parse error` over its diagnostics, which
+ * reads as something the code threw: one run sent the same typo 22 times. The
+ * one sentence says what happened; the parser's own lines follow it.
+ */
+class SnippetSyntaxError extends Error {
+  override name = "SyntaxError";
+}
+
+/** Whether `err` is a transpiler diagnostic: a BuildMessage, which carries its position. */
+function isBuildMessage(err: unknown): boolean {
+  const pos = (err as { position?: BuildPosition | null } | null)?.position;
+  return pos != null && typeof pos.line === "number";
+}
+
+/**
+ * `compile()`'s value, or a `SnippetSyntaxError` for a source that did not
+ * parse: the transpiler's diagnostics (one BuildMessage, or an AggregateError
+ * of them), or the SyntaxError of a body the function constructor refused.
+ * Anything else it throws (an import the workspace refuses) passes as it was.
+ */
+function parsed<T>(compile: () => T): T {
+  try {
+    return compile();
+  } catch (err) {
+    const subs = err instanceof AggregateError && err.errors.length > 0 && err.errors.every(isBuildMessage) ? err.errors : isBuildMessage(err) ? [err] : null;
+    const lines = subs !== null ? subs.map((e) => renderBuildMessage(e as { message?: string; position?: BuildPosition })) : err instanceof SyntaxError ? [err.message] : null;
+    if (lines === null) throw err;
+    throw new SnippetSyntaxError(`the snippet has a syntax error and did not run:\n${lines.map((l) => `  ${l}`).join("\n")}`);
+  }
+}
+
 export function renderError(err: unknown): string {
   const text = renderErrorText(err);
   if (program === null) return text;
@@ -1735,6 +1768,7 @@ export function renderError(err: unknown): string {
 }
 
 function renderErrorText(err: unknown): string {
+  if (err instanceof SnippetSyntaxError) return err.message;
   if (err instanceof AggregateError && Array.isArray(err.errors) && err.errors.length > 0) {
     const subs = err.errors.map((e) => renderBuildMessage(e as { message?: string; position?: BuildPosition }));
     return `${err.name}: ${err.message}\n${subs.map((s) => `  ${s}`).join("\n")}`;
@@ -1787,7 +1821,7 @@ async function evaluate(id: number, code: string, deadline?: number, timeoutMs?:
   const owner = program === null ? undefined : new Owner(`snippet ${id}`);
   if (owner !== undefined) evalOwners.set(id, owner);
   try {
-    const compiled = program === null ? compileSnippet(code) : compileOneOff(code, { root: program.importRoot });
+    const compiled = parsed(() => (program === null ? compileSnippet(code) : compileOneOff(code, { root: program.importRoot })));
     // Tagged so a stack frame in this snippet's code names it (`callSiteLabel`).
     const tag = `\n//# sourceURL=${SNIPPET_URL}${id}`;
     let fn: ((...args: unknown[]) => Promise<unknown>) | null = null;
@@ -1801,7 +1835,7 @@ async function evaluate(id: number, code: string, deadline?: number, timeoutMs?:
         fn = null;
       }
     }
-    fn ??= new AsyncFunction(compiled.statementsBody + tag);
+    fn ??= parsed(() => new AsyncFunction(compiled.statementsBody + tag));
     snippetBodies.set(id, body);
     if (snippetBodies.size > SNIPPET_HEADS_MAX) snippetBodies.delete(snippetBodies.keys().next().value as number);
     const run = fn;

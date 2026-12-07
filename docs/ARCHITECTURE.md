@@ -577,7 +577,11 @@ per (action, status) on a channel the snippet cannot strip, and the dispatcher
 drains it into the next tool result of any kind: a snippet's result carries
 what its evaluation drained, and every other tool's result carries whatever was
 pending when it answered, so a hint raised by a background routine does not
-wait for the next snippet.
+wait for the next snippet. A `read_file` result is the one exception
+(`isVerbatimTool`): it is the file's text and nothing else, and what was
+pending rides the result after it, because models of several families read a
+block at a file's foot as part of the file and wrote it back into their
+notes. The bare host's notice block skips it the same way.
 
 `renderActionHints` in `mcp/src/tools.ts` renders it as a short block at the
 foot of that result: one line per status with a count, the hint text unchanged

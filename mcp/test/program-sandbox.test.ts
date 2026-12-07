@@ -424,6 +424,10 @@ describe("snippets beside a program", () => {
     await p.editFile("lib/combat.ts", "5", "8", false);
     expect((await host.evalSnippet('import { reach } from "./lib/combat";\nreach')).value).toBe("8");
     expect((await host.evalSnippet('(await import("./lib/combat")).reach')).value).toBe("8");
+    // A typo under an import reads at the user's own line, and nothing ran.
+    const typo = await host.evalSnippet('import { reach } from "./lib/combat";\nmemory.ran = reach;\nreturn reach +;');
+    expect(typo.error).toBe("the snippet has a syntax error and did not run:\n  Unexpected ; at line 3:15 — return reach +;");
+    expect((await host.evalSnippet("memory.ran")).value).toBeUndefined();
     // In a workspace file a bare builtin name is the builtin; in a snippet's import it is refused as one.
     const bare = await host.evalSnippet('import { readdirSync } from "fs";\ntypeof readdirSync');
     expect(bare.ok).toBe(false);
