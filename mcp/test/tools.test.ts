@@ -87,6 +87,20 @@ describe("ToolSet", () => {
     expect(pad.text).toBe("written (1 chars)\n--- harness ---\nmove_to too_far ×2: split the walk");
   });
 
+  test("a file read is the file alone: pending hints wait and ride the next result", async () => {
+    const ctx = context([{ action: "move_to", status: "too_far", count: 2, ts: 1, hint: "split the walk" }]);
+    const read: ToolSpec = {
+      def: { name: "read_file", description: "Read.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
+      schema: z.strictObject({}),
+      help: "read_file expects {}.",
+      aliases: {},
+      run: async () => ({ text: "// notes\nlease-0123456789abcdef\n" }),
+    };
+    const set = new ToolSet([read, core.write_scratchpad]);
+    expect((await set.call(ctx, "read_file", {})).text).toBe("// notes\n[redacted]\n");
+    expect((await set.call(ctx, "write_scratchpad", { content: "x" })).text).toBe("written (1 chars)\n--- harness ---\nmove_to too_far ×2: split the walk");
+  });
+
   test("the scratchpad tools ignore a stray path or file; any other stray key is still refused", async () => {
     const ctx = context();
     expect((await tools.call(ctx, "write_scratchpad", { content: "plan: north", path: "scratchpad.md" })).text).toBe("written (11 chars)");

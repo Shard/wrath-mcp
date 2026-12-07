@@ -49,6 +49,22 @@ describe("the bare sandbox child", () => {
     expect(api.value).toBe(JSON.stringify(API_MD_PATH));
   });
 
+  test("a snippet that does not parse says so, with the parser's lines, and none of it runs", async () => {
+    const host = makeHost();
+    const one = await host.evalSnippet("globalThis.ran = 1;\nconst b = ;");
+    expect(one.ok).toBe(false);
+    expect(one.error).toBe("the snippet has a syntax error and did not run:\n  Unexpected ; at line 2:11 — const b = ;");
+    const two = await host.evalSnippet("globalThis.ran = 1;\nreturn state.player).x");
+    expect(two.error).toBe(
+      'the snippet has a syntax error and did not run:\n  Expected ";" but found ")" at line 2:20 — return state.player).x\n  Unexpected . at line 2:21 — return state.player).x',
+    );
+    // One the transpiler passes and the engine refuses carries the engine's message.
+    expect((await host.evalSnippet("x: x: 1")).error).toBe("the snippet has a syntax error and did not run:\n  Unexpected number '1'. Attempted to redeclare the label 'x'.");
+    expect((await host.evalSnippet("typeof globalThis.ran")).value).toBe('"undefined"');
+    // A runtime throw is not a parse failure.
+    expect((await host.evalSnippet("null.x")).error).toStartWith("TypeError: ");
+  });
+
   test("its snapshot is the cache's plus the session's own two fields, and no harness's", async () => {
     const host = makeHost();
     const snap = await host.stateSnapshot();

@@ -454,6 +454,16 @@ export async function appendPendingActionHints(ctx: CoreToolContext, result: Too
   return scrubResult(ctx, block === undefined ? result : { ...result, text: `${result.text}\n${block}` });
 }
 
+/**
+ * Whether a tool's result is a file's text and nothing else (`read_file`): no
+ * hint block, notice or wake is appended to it, and whatever was pending
+ * rides the next result instead. Models of several families read the block
+ * at a file's foot as part of the file and wrote it back into their notes.
+ */
+export function isVerbatimTool(name: string): boolean {
+  return name === "read_file";
+}
+
 /** The tools whose results carry the model's own code's errors: a snippet's, and a routine's on its routine lines. Any other result (a file read back) is left as it is. */
 const CODE_RESULT_TOOLS: ReadonlySet<string> = new Set(["run_snippet", "start_routine", "stop_routine"]);
 
@@ -581,7 +591,8 @@ export class ToolSet<C extends CoreToolContext> {
     if (id !== undefined) origin = { ...origin, dispatchTs: id };
     const result = await this.run(ctx, name, args, origin);
     // `EVALUATED` is keyed on identity, so it is read before the scrub copies.
-    const out = EVALUATED.has(result) ? scrubResult(ctx, result) : await appendPendingActionHints(ctx, result);
+    // A file read carries nothing but the file: its hints stay pending for the next result.
+    const out = EVALUATED.has(result) || isVerbatimTool(name) ? scrubResult(ctx, result) : await appendPendingActionHints(ctx, result);
     if (id !== undefined) ctx.record?.result(id, out);
     return out;
   }

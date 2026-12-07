@@ -28,7 +28,7 @@ import type { SandboxLimits } from "./sandbox/confine";
 import type { EventSummary } from "./sandbox/ipc";
 import { Scratchpad } from "./scratchpad";
 import type { ToolHost } from "./server";
-import { coreTools, programTools, SNIPPET_TIME_LIMIT_MS, ToolSet, type CoreToolContext, type CoreToolRender, type ProgramToolContext, type ToolDef, type ToolResult, type ToolSpec } from "./tools";
+import { coreTools, isVerbatimTool, programTools, SNIPPET_TIME_LIMIT_MS, ToolSet, type CoreToolContext, type CoreToolRender, type ProgramToolContext, type ToolDef, type ToolResult, type ToolSpec } from "./tools";
 import { MCP_PACKAGE_VERSION } from "./version";
 import { Workspace } from "./workspace";
 
@@ -203,7 +203,11 @@ function toolHost(tools: ToolSet<HostToolContext>, ctx: HostToolContext, sandbox
   return {
     list: () => tools.defs,
     coerce: (name, raw) => tools.coerce(name, raw),
-    call: async (name, args, origin) => withNotices(sandbox, secrets, await tools.call(ctx, name, args, origin)),
+    // A file read is the file alone (`isVerbatimTool`): its notices wait for the next result.
+    call: async (name, args, origin) => {
+      const result = await tools.call(ctx, name, args, origin);
+      return isVerbatimTool(name) ? result : withNotices(sandbox, secrets, result);
+    },
     appendPending: async (result) => withNotices(sandbox, secrets, await tools.appendPending(ctx, result)),
   };
 }

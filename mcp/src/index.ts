@@ -182,6 +182,7 @@ export {
   booleanish,
   coreTools,
   foldedNote,
+  isVerbatimTool,
   parseToolArgsText,
   PROGRAM_EDIT_SCRATCHPAD_NOT_FOUND,
   PROGRAM_RUN_SNIPPET_DESCRIPTION,
