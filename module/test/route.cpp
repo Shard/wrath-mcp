@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <string>
 #include <vector>
 
 using namespace WrathBench;
@@ -203,9 +204,23 @@ static void Slope()
     Check(Route::SteepCost(1.0f, 5.0f) == 6.0f, "an offline check's own weight");
 }
 
+// The verdicts a refused ledge and a swum end are answered with: a climb
+// (Blackfathom's flooded temple, a 4.8y step from the water onto a ledge) is
+// a route the client cannot walk, path_incomplete, and a fall stays a drop;
+// an end swum at the surface over the bed (a swimmer held at -18.1 over a
+// bed at -22.6, asked for -19.5) carries no meshZ.
+static void Verdicts()
+{
+    Check(std::string(Route::LedgeVerdict(4.8f)) == "path_incomplete", "a refused climb is path_incomplete");
+    Check(std::string(Route::LedgeVerdict(-7.6f)) == "drop", "a refused fall is a drop");
+    Check(!Route::ReportsMeshZ(-22.6f, -19.5f, true), "a swum end carries no meshZ, however far its bed is under the request");
+    Check(Route::ReportsMeshZ(-22.6f, -19.5f, false), "the same end on the ground reports it");
+}
+
 int main()
 {
     Guard();
+    Verdicts();
     End();
     Lifted();
     Water();

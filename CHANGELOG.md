@@ -9,7 +9,8 @@ version, `protocol` on `GET /health`, is separate and named where it moves.
 
 ## Unreleased
 
-Wire protocol: unchanged, `1`. Every wire change below is an addition.
+Wire protocol: unchanged, `1`. Every wire change below is an addition but
+one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Operators must act
 
@@ -534,6 +535,22 @@ Wire protocol: unchanged, `1`. Every wire change below is an addition.
 
 ### Changed
 
+- **A climb is refused as `path_incomplete`, not `drop`.** A route the drop
+  guard refuses for a step up (a positive `dz`) is answered `path_incomplete`
+  with the same `reachedPos` (the edge), `dz` and `target`, on the ack's
+  verdict and on a walk the guard stops alike; `drop` is left to the ledge
+  `force` walks off. Its hint is the climb's, as before. A party in a
+  flooded temple read `drop` on a 4.8-yard step up out of the water beside a
+  hint about a climb and kept re-asking. Breaking for a consumer that keyed a
+  climb on `drop` with `dz > 0`.
+- **A jump is answered by what ended it.** `jump` waits the arc's own time
+  to its landing from the module's ack (`etaMs`, plus two seconds, never
+  under the old five), and its whole span (30 seconds) when the module found
+  no ground under it, and ends on the character's own death (`interrupted`,
+  moveTo's death hint) or a port (`teleported`, with `position`) as well as
+  the landing. A jump off an edge into the void was answered `unconfirmed`
+  at five seconds, pointing at a stale position, while the server killed the
+  character nine to eleven seconds in.
 - **A cast at a door is answered when it has ended.** `interact` on a locked
   door or button with its key carried resolved at the key's cast start, and
   `castSpell` at one (a rogue's Pick Lock) at dispatch; the cast runs about
@@ -767,6 +784,12 @@ Wire protocol: unchanged, `1`. Every wire change below is an addition.
 
 ### Fixed
 
+- An arrival swum at the surface carries no `meshZ`, and `moveTo`'s `meshZ`
+  hint reads "ended N yards below" off where the character ended. A swimmer
+  held at z -18.1 over a flooded temple's bed at -22.6, asked for -19.5, was
+  told the ground was at -22.6 and that it had ended 3.1 yards below, on
+  another level; the module had reported the bed under the water, and the
+  SDK had measured the gap from it rather than from the character.
 - `interact` on a game object the server would ignore for range answers
   `too_far` with the distance and the interaction helpers' hint, nothing
   sent, where it acked `ok` and nothing happened in the world: the core

@@ -340,7 +340,7 @@ describe("a refused move: the point as a field, and the way out named", () => {
       return (await pending).hint ?? "";
     };
     const edge = { x: -1234.5, y: 987.25, z: 42.125 };
-    expect(await refused(90, 1, "drop", { dz: 5.2, reachedPos: edge })).toBe(
+    expect(await refused(90, 1, "path_incomplete", { dz: 5.2, reachedPos: edge })).toBe(
       "the route climbs a 5.2-yard step at (-1234.5, 987.3) that cannot be walked up, so the character stopped at the edge; " +
         `force does not apply to climbs. Pick a destination on this level, or find the ramp/stairs. ${UNSTUCK}`,
     );
@@ -413,11 +413,11 @@ describe("the way out, once per stretch of stranded refusals (operator decision,
     const point = { x: -1200, y: 950, z: 40 };
     const pending = client.moveTo(point);
     await untilAction(stub, "move_to");
-    push(stub, moveResult(90, 1, "drop", { dz: 5.2, reachedPos: edge }));
+    push(stub, moveResult(90, 1, "path_incomplete", { dz: 5.2, reachedPos: edge }));
     expect((await pending).hint).toEndWith(`find the ramp/stairs. ${UNSTUCK}`);
     const repeat = await client.moveTo(point);
     expect(stub.actions.filter((a) => a.action === "move_to")).toHaveLength(1);
-    expect(repeat).toMatchObject({ ok: false, status: "drop" });
+    expect(repeat).toMatchObject({ ok: false, status: "path_incomplete" });
     expect(repeat.hint).toEndWith("find the ramp/stairs.");
     client.close();
     await stub.stop();

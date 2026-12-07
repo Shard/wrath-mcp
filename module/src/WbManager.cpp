@@ -3711,7 +3711,9 @@ namespace WrathBench
         }
         if (r.status)
             return;
-        if (Route::ReportsMeshZ(endZ, reqZ))
+        // An end OntoWater lifted is swum at the surface: endZ is the bed
+        // under the body, never ground it stands on.
+        if (Route::ReportsMeshZ(endZ, reqZ, !r.points.empty() && r.points.back().z != endZ))
         {
             r.hasMeshZ = true;
             r.meshZ = endZ;
@@ -5113,8 +5115,11 @@ namespace WrathBench
                 SendMovePacket(*s, mover, MSG_MOVE_STOP, MOVEMENTFLAG_NONE,
                     mover->GetPositionX(), mover->GetPositionY(), mover->GetPositionZ(), mover->GetOrientation(),
                     mover->GetTransport());
+            // A climb the guard refused is answered as the route it is not
+            // (Route::LedgeVerdict); `drop` stays the guard's word inside.
+            char const* const verdict = r.hasDrop && std::strcmp(r.status, "drop") == 0 ? Route::LedgeVerdict(r.dropDz) : r.status;
             Json::Writer w;
-            w.Add("moveId", moveId).Add("status", r.status);
+            w.Add("moveId", moveId).Add("status", verdict);
             addMover(w);
             if (flying)
                 w.Add("flight", true);
@@ -7518,7 +7523,7 @@ namespace WrathBench
                         m.dropDz = dz;
                         m.hasSurfaceZ = buried;
                         m.surfaceZ = surfaceZ;
-                        FinishMove(s, "drop");
+                        FinishMove(s, Route::LedgeVerdict(dz));
                         return;
                     }
                     if (dz < 0.0f && !m.inFall)

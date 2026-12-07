@@ -1379,7 +1379,11 @@ export type MoveResult =
        * reach, or `null` when none is within that.
        */
       readonly nearest?: Point3 | null;
-      /** `drop` only: the signed vertical step the route would have taken at `reachedPos`. */
+      /**
+       * The signed vertical step the route would have taken at `reachedPos`:
+       * on a `drop` a fall (negative), and on a `path_incomplete` a climb
+       * (positive) no client walks up, refused whatever `force` says.
+       */
       readonly dz?: number;
       /**
        * `drop` only, when the step's foot lies under the ground at its x,y:
@@ -1481,6 +1485,8 @@ export const MOVE_HINTS: Readonly<Record<string, (point: MovePoint, data: MoveRe
   path_incomplete: (p, d) =>
     d.door !== undefined
       ? doorHint(p, d)
+      : isClimb(d)
+      ? climbHint(d.dz as number, d.reachedPos ?? d.pos)
       : d.swim === true
       ? swimLineHint(p, d)
       : d.flight === true
@@ -1493,7 +1499,6 @@ export const MOVE_HINTS: Readonly<Record<string, (point: MovePoint, data: MoveRe
         `another side.`,
   drop: (p, d) => {
     const edge = d.reachedPos ?? d.pos;
-    if (d.dz !== undefined && d.dz > 0) return climbHint(d.dz, edge);
     if (d.surfaceZ !== undefined) return buriedFootHint(p, d, d.surfaceZ);
     const n = d.dz === undefined ? "several" : Math.abs(d.dz).toFixed(1);
     return (
@@ -1608,7 +1613,7 @@ const ASYNC_MOVE_UNREPORTED: ReadonlySet<string> = new Set([...MOVE_SUCCEEDED, .
 const ASYNC_MOVE_VERDICT_MS = 250;
 
 /**
- * What a `path_incomplete` and a climb's `drop` end on: `unstuck()` named, and
+ * What a `path_incomplete` (a climb's among them) ends on: `unstuck()` named, and
  * no more. Its first call sends nothing and says what a second will do. Said
  * once per stretch of those refusals (`moveRecipe`; operator decision,
  * 2026-11-15).
@@ -1767,7 +1772,17 @@ export interface DropJudgement {
   readonly note: string;
 }
 
-/** A `drop` whose step goes up: refused whatever the caller asked, since no client walks up a ledge. */
+/**
+ * A route refused for a step up (`path_incomplete` with a positive `dz`): no
+ * client walks up a ledge, so it is refused whatever the caller asked, and
+ * `force` (a `drop`'s) does not apply. The module answered it as a `drop`
+ * before; the status now says it is a route the client cannot walk.
+ */
+function isClimb(d: { status: string; dz?: number }): boolean {
+  return d.status === "path_incomplete" && d.dz !== undefined && d.dz > 0;
+}
+
+/** The hint of a climb (`isClimb`), and of a `drop` judged as one. */
 function climbHint(dz: number, edge: { x: number; y: number }): string {
   return (
     `the route climbs a ${Math.abs(dz).toFixed(1)}-yard step at (${fmtXY(edge)}) that cannot be walked up, so the ` +
@@ -1968,8 +1983,8 @@ function rootedRefusal(data: MoveResultData): boolean {
  */
 const EARLY_REFUSALS: ReadonlySet<string> = new Set(["rooted", "stunned", "falling", "cannot_fly"]);
 
-/** The ground's own refusals a flight could answer (a climb only, of the drops), for the fly note in `moveRecipe`. */
-const GROUND_REFUSALS: ReadonlySet<string> = new Set(["path_incomplete", "target_off_mesh", "start_off_mesh", "no_mesh", "drop"]);
+/** The ground's own refusals a flight could answer (a climb among them, a `path_incomplete`), for the fly note in `moveRecipe`. */
+const GROUND_REFUSALS: ReadonlySet<string> = new Set(["path_incomplete", "target_off_mesh", "start_off_mesh", "no_mesh"]);
 
 /** A verdict that moved nothing: a refusal at planning, or a root's. */
 function refusedUnmoved(data: MoveResultData): boolean {
@@ -2045,20 +2060,32 @@ export function heightGap(dz: number): string {
   if (Math.abs(dz) <= MESH_Z_QUOTE_BAND) return "";
   return `, ${Math.round(Math.abs(dz))}y ${dz > 0 ? "above" : "below"} the point asked for`;
 }
-export function meshZHint(point: { x: number; y: number; z: number }, meshZ: number): string {
+/**
+ * The `arrived` hint for a `meshZ`, its numbers read off where the character
+ * ended (`endZ`, the arrival's own position) as well as the mesh's z: the
+ * "ended N yards below" is the character's, never the mesh's. A character
+ * that does not stand on that z (more than the band over it: swimming over
+ * the bed under the water, the z the mesh settled) is not on that ground at
+ * all, so no hint is made of it (undefined): a swimmer held at z -18.1 over
+ * Blackfathom's flooded temple, asked for -19.5, was told the ground was at
+ * -22.6 and that it had ended 3.1 yards below, on another level.
+ */
+export function meshZHint(point: { x: number; y: number; z: number }, meshZ: number, endZ: number = meshZ): string | undefined {
+  if (endZ - meshZ > MESH_Z_QUOTE_BAND) return undefined;
   const dz = meshZ - point.z;
+  const below = point.z - endZ;
   const head = `arrived at (${fmtXY(point)}), but the ground there is at z ${meshZ.toFixed(1)}, not ${point.z.toFixed(1)}.`;
-  if (Math.abs(dz) <= MESH_Z_QUOTE_BAND) {
+  if (Math.abs(dz) <= MESH_Z_QUOTE_BAND || below <= MESH_Z_QUOTE_BAND) {
+    if (dz > MESH_Z_QUOTE_BAND) {
+      return (
+        `arrived on the ground at (${fmtXY(point)}, z ${meshZ.toFixed(1)}); the requested z ${point.z.toFixed(1)} ` +
+        `was ${dz.toFixed(1)} yards underground.`
+      );
+    }
     return `${head} The mesh owns z; quote ${meshZ.toFixed(1)} for this spot next time.`;
   }
-  if (dz > 0) {
-    return (
-      `arrived on the ground at (${fmtXY(point)}, z ${meshZ.toFixed(1)}); the requested z ${point.z.toFixed(1)} ` +
-      `was ${dz.toFixed(1)} yards underground.`
-    );
-  }
   return (
-    `${head} The character ended ${Math.abs(dz).toFixed(1)} yards below the requested point — a different ` +
+    `${head} The character ended ${below.toFixed(1)} yards below the requested point — a different ` +
     `level, not a stale z: the z passed to moveTo is not what put it there. Check state.self.position before ` +
     `the next move; if this is the wrong level, find the ramp/stairs rather than re-quoting a z.`
   );
@@ -4696,7 +4723,12 @@ export interface DismountOptions {
 export interface JumpOptions {
   /** Jump forward at the run speed, as a running client jumps; in place without it. */
   forward?: boolean;
-  /** How long to wait for the landing, in ms. Default 5000 (a jump is under a second on level ground). */
+  /**
+   * How long to wait for the landing, in ms. Default: the arc's own time to
+   * its landing, as the module answers the jump, plus 2s, and never under
+   * 5000 (a jump is under a second on level ground); 30000 when the module
+   * found no landing under the arc (a fall into the void).
+   */
   timeout?: number;
 }
 
@@ -4708,8 +4740,14 @@ export interface JumpOptions {
  * is running: stop first), `falling` (already in the air), `flying` (in the
  * air on a flying mount), `in_flight` (a flight path or a server-driven
  * move), `stunned`, `rooted`, `swimming`, `on_transport`,
- * `controlling` (the client moves another unit). `unconfirmed`: no landing
- * was reported within the timeout.
+ * `controlling` (the client moves another unit). What ends a jump other than
+ * its landing is what the client sees: `interrupted` when the character died
+ * before it was reported (a fall into the void under the map, which the
+ * server ends with death), `teleported` with `position` when the server put
+ * it elsewhere first (a ghost under the map is sent to its graveyard).
+ * `unconfirmed`: none of these within the timeout, by default the arc's own
+ * time to its landing from the module's ack, or its whole span when the
+ * module found no landing.
  */
 export type JumpResult =
   | {
@@ -4718,6 +4756,13 @@ export type JumpResult =
       readonly position: UnitPosition;
       readonly fromZ: number;
       readonly swimming?: true;
+    }
+  | {
+      readonly ok: false;
+      readonly status: "teleported";
+      /** Where the port put the character, as `state.self.position` has it. */
+      readonly position: UnitPosition;
+      readonly hint: string;
     }
   | {
       readonly ok: false;
@@ -4731,10 +4776,18 @@ export type JumpResult =
         | "swimming"
         | "on_transport"
         | "controlling"
+        | "interrupted"
         | "unconfirmed"
         | (string & {});
       readonly hint: string;
     };
+
+/** The least a jump waits for its landing, the old fixed wait: a short hop's arc is well inside it. */
+const JUMP_WAIT_MS = 5_000;
+/** How long past the arc's own `etaMs` the landing may take to be reported. */
+const JUMP_LANDING_SLACK_MS = 2_000;
+/** A jump the module found no landing for: the module's own bound on an arc (ARC_MAX_MS), within which the server ends a fall into the void. */
+const JUMP_NO_LANDING_WAIT_MS = 30_000;
 
 /** The module's `jump` refusals (409), as `jump` words them. Proposed wording. */
 const JUMP_REFUSALS: Readonly<Record<string, string>> = {
@@ -5443,7 +5496,7 @@ export class WrathClient {
   /** Until when (epoch ms) a first `unstuck()` stays armed for the confirming call; undefined when not armed. */
   private unstuckArmedUntil: number | undefined;
   /**
-   * The stretch of stranded refusals (`path_incomplete`, a climb's `drop`)
+   * The stretch of stranded refusals (`path_incomplete`, a climb's included)
    * whose first carried the unstuck() pointer: that refusal's moveId, in the
    * session epoch it was answered in. Undefined when no stretch is open.
    */
@@ -6148,7 +6201,7 @@ export class WrathClient {
       MOVE_HINTS[status]?.(point, data);
     // A ground refusal for a character that can fly: the flight is the
     // caller's to ask for, never taken on its own (operator decision).
-    const noGround = GROUND_REFUSALS.has(status) && !(status === "drop" && (data.dz === undefined || data.dz < 0));
+    const noGround = GROUND_REFUSALS.has(status);
     if (recipe === undefined) return undefined;
     const fly =
       noGround && data.flight !== true && this.state.self.canFly?.value === true
@@ -6158,7 +6211,7 @@ export class WrathClient {
     // that ends and a step that cannot be climbed, name the client's own way
     // out (operator decision, 2026-11-12). Last, after the flight a flyer
     // has, so the harness block's cut takes it first.
-    const stranded = status === "path_incomplete" || (status === "drop" && data.dz !== undefined && data.dz > 0);
+    const stranded = status === "path_incomplete";
     return `${recipe}${fly}${stranded && this.opensUnstuckStretch(data.moveId) ? ` ${UNSTUCK_POINTER}` : ""}`;
   }
 
@@ -6292,37 +6345,67 @@ export class WrathClient {
    * `MSG_MOVE_JUMP` and flies the arc a client's physics fly, and the server
    * takes the landing as it takes any fall. Waits for the landing and
    * returns where the body came down. A jump rises about 1.6 yards, so it
-   * does not clear a step `moveTo` refuses as a climb (`drop` with a
-   * positive `dz`, over 2 yards).
+   * does not clear a step `moveTo` refuses as a climb (`path_incomplete`
+   * with a positive `dz`, over 2 yards).
    */
   async jump(options: JumpOptions = {}): Promise<JumpResult> {
     const forward = options.forward === true;
     const epoch = this.events.epoch;
     const sinceSeq = this.state.lastSeq;
+    const wasCorpse = this.isCorpse();
+    let ack: ActionResponse;
     try {
-      await this.action({ action: "jump", ...(forward ? { forward: true } : {}) });
+      ack = await this.action({ action: "jump", ...(forward ? { forward: true } : {}) });
     } catch (e) {
       if (!(e instanceof WrathRequestError) || JUMP_REFUSALS[e.code] === undefined) throw e;
       const hint = JUMP_REFUSALS[e.code] as string;
       this.noteActionHint("jump", e.code, hint);
       return { ok: false, status: e.code, hint };
     }
-    let landed: StreamEvent;
+    // The ack's `etaMs` is the arc's own time to its landing; none means the
+    // module found no ground under the arc (a fall into the void, which the
+    // server ends: Player death under the map's floor, a ghost sent to its
+    // graveyard), so the wait is the arc's whole span.
+    const eta = (ack as Record<string, unknown>).etaMs;
+    const timeout =
+      options.timeout ??
+      (typeof eta === "number" && Number.isFinite(eta) && eta >= 0 ? Math.max(JUMP_WAIT_MS, eta + JUMP_LANDING_SLACK_MS) : JUMP_NO_LANDING_WAIT_MS);
+    const self = this.state.self.guid;
+    const died = (): boolean => !wasCorpse && this.isCorpse();
+    let ended: StreamEvent | undefined;
     try {
-      landed = await this.waitEvent(
+      // What the client observes end the jump: its landing, its own death,
+      // or a port that put it elsewhere, whichever comes first.
+      ended = await this.waitEvent(
         (e) =>
           e.seq > sinceSeq &&
-          isEvent(e, "WB_SELF_MOVE") &&
-          !isDecodeError(e.data) &&
-          (e.data as SelfMoveData).cause === "jump",
-        { timeout: options.timeout ?? 5_000, epoch, description: "the landing of the jump (WB_SELF_MOVE cause jump)" },
+          ((isEvent(e, "WB_SELF_MOVE") && !isDecodeError(e.data) && (e.data as SelfMoveData).cause === "jump") ||
+            isOwnPort(e, self) ||
+            died()),
+        { timeout, epoch, description: "the landing of the jump (WB_SELF_MOVE cause jump), a death or a port" },
       );
     } catch (e) {
       if (!(e instanceof EventTimeoutError)) throw e;
+    }
+    if (ended !== undefined && isOwnPort(ended, self)) {
+      const to = this.state.self.position?.value;
+      if (to !== undefined) {
+        const far = isEvent(ended, "SMSG_NEW_WORLD") ? ` on map ${to.map}` : "";
+        const hint = `a teleport took the character to (${fmtXY(to)})${far}; state.self.position already reflects it.`;
+        this.noteActionHint("jump", "teleported", hint);
+        return { ok: false, status: "teleported", position: to, hint };
+      }
+    }
+    if (died()) {
+      this.noteActionHint("jump", "interrupted", MOVE_DIED_HINT, undefined, BY_DEATH);
+      return { ok: false, status: "interrupted", hint: MOVE_DIED_HINT };
+    }
+    if (ended === undefined || !isEvent(ended, "WB_SELF_MOVE")) {
       const hint = "no landing was reported for the jump; read state.self.position before jumping again";
       this.noteActionHint("jump", "unconfirmed", hint);
       return { ok: false, status: "unconfirmed", hint };
     }
+    const landed = ended;
     const d = landed.data as SelfMoveData;
     return {
       ok: true,
@@ -9816,7 +9899,7 @@ export class WrathClient {
         // ground): that verdict is the answer, in its own words. The first
         // judgement is about a drop that was not taken, and force was already
         // spent, so neither its note nor its offer of force is said.
-        if (status_(data) === "drop") dropJudgement = undefined;
+        if (status_(data) === "drop" || isClimb(data)) dropJudgement = undefined;
         else extras.push(took);
       }
     }
@@ -9858,13 +9941,14 @@ export class WrathClient {
         const hint = withNotes();
         return { ok: true, status: "arrived", ...common, ...aboard, ...(hint !== undefined ? { hint } : {}) };
       }
+      const hint = withNotes(meshZHint(point, data.meshZ, position.z));
       return {
         ok: true,
         status: "arrived",
         ...common,
         ...aboard,
         meshZ: data.meshZ,
-        hint: withNotes(meshZHint(point, data.meshZ)) as string,
+        ...(hint !== undefined ? { hint } : {}),
       };
     }
     if (status === "transferred") {
