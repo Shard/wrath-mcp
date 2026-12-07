@@ -296,12 +296,15 @@ creature riding a transport (its position is where the transport was), any
 game object but a mailbox (its reach is its model's box), and anything while
 the character sits in a vehicle.
 
-A plain use of a game object is measured otherwise, and exactly: the core drops
-a `CMSG_GAMEOBJ_USE` from past a sphere round the object (the type's
-interaction distance, 5 y for a door and 5.5 y for a button, plus the object's
-size and the player's combat reach, each by its scale), and every term of it is
-served. So `interact` answers `{ ok: false, status: "too_far", distance, hint }`,
-nothing sent, a yard past that reach. An object flagged locked is left to the
+A plain use of a game object is dropped as silently: the core measures it by
+the object's model box, at its scale and turned to its facing, grown on each
+axis by the type's interaction distance (5 y for a door, 5.5 y for a button)
+and the player's combat reach (`GameObject::IsInRange3d`). The cache does not
+hold the box, so `interact` answers `{ ok: false, status: "too_far", distance, hint }`,
+nothing sent, only a yard past the farthest any model of the type reaches
+across the ground in the pinned world: a wide gate is opened from well past
+its origin, and a door's ceiling is some 400 y. A type no template gives a
+model is not judged. An object flagged locked is left to the
 module's lock answer, which comes first (its key's use has a reach of its own),
 and a transport, an object on one, anything unobserved and anything while in a
 vehicle are sent as before.
