@@ -949,7 +949,7 @@ describe("saves, starts and what a result carries", () => {
   test("the hints a result carries are handed to onHintsDelivered: a snippet's own and those drained onto another tool's", async () => {
     const { host, stub, facts } = await rig();
     const specs = programTools(render);
-    const tools = new ToolSet<ProgramToolContext>([specs.run_snippet, specs.read_file]);
+    const tools = new ToolSet<ProgramToolContext>([specs.run_snippet, specs.read_file, specs.write_file]);
     const delivered: { action: string; status: string; routine?: string }[][] = [];
     const ctx: ProgramToolContext = {
       sandbox: host,
@@ -964,11 +964,14 @@ describe("saves, starts and what a result carries", () => {
     expect(delivered).toEqual([]);
     const stop = answerMoves(stub, "program-token-0001", "too_far");
     try {
-      // A routine's refusal rides the next result whatever tool it is, its owner named.
-      await host.program!.writeFile("main.ts", "export async function far() { await sdk.moveTo({ x: -1200, y: 990, z: 42 }, { timeout: 4000 }); }\n");
+      // A routine's refusal rides the next result whatever tool it is, its owner named, but a file read, which is the file alone.
+      const src = "export async function far() { await sdk.moveTo({ x: -1200, y: 990, z: 42 }, { timeout: 4000 }); }\n";
+      await host.program!.writeFile("main.ts", src);
       await host.program!.startRoutine({ name: "far" });
       await until("the routine to end", () => facts.some((f) => f.kind === "ended"), 20_000);
-      await tools.call(ctx, "read_file", { path: "main.ts" });
+      expect((await tools.call(ctx, "read_file", { path: "main.ts" })).text).toBe(src);
+      expect(delivered).toEqual([]);
+      expect((await tools.call(ctx, "write_file", { path: "notes.txt", content: "x" })).text).toContain("\n--- harness ---\nmoveTo too_far (routine far): ");
       expect(delivered).toEqual([[{ action: "moveTo", status: "too_far", routine: "far" }]]);
       delivered.length = 0;
       // A snippet's own rides its own result.
