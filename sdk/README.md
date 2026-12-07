@@ -207,7 +207,11 @@ with `409 locked` and what the lock takes (`module/PROTOCOL.md`, `interact`).
 `interact` and `lootCorpse` then use a fitting key the character carries, in
 the bags or on the keyring, the way a client does (`use_item` of the key aimed
 at the object, checked by the server against the lock), and without one answer
-`{ status: "locked", keys, lockpick, hint }`.
+`{ status: "locked", keys, lockpick, hint }`. A door's key use, and a
+`castSpell` at a door or button (Pick Lock), resolve when the cast has
+ended: with `open` and a `note` as the door stands then (it closes again on
+its own), or `cast_failed` with what interrupted or refused it. The keys on
+the keyring are `state.bag().keyring`.
 
 `questsAvailableFrom` asks an NPC what it offers right now and returns
 `{ ok: true, quests: [...] }`; an empty list is an answer, not an error. It

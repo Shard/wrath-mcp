@@ -796,9 +796,9 @@ describe("the program tools", () => {
     expect(asFn.text).toContain("ReferenceError: stop_routine is not defined\n`stop_routine` is a tool, not a function in the sandbox; call it as a tool.");
     // An array method on what the code names a bag says where the rows are.
     const bagMap = await call("run_snippet", { code: "state.bag().map((x) => x)" });
-    expect(bagMap.text).toContain("TypeError: state.bag().map is not a function. (In 'state.bag().map((x) => x)', 'state.bag().map' is undefined) — state.bag() returns { items, freeSlots, totalSlots, bags }; its rows are the items array");
+    expect(bagMap.text).toContain("TypeError: state.bag().map is not a function. (In 'state.bag().map((x) => x)', 'state.bag().map' is undefined) — state.bag() returns { items, freeSlots, totalSlots, bags, keyring }; its rows are the items array");
     expect((await call("run_snippet", { code: "const myBag = state.bag(); myBag.filter(Boolean)" })).text).toContain("myBag.filter is not a function");
-    expect((await call("run_snippet", { code: "const myBag = state.bag(); myBag.filter(Boolean)" })).text).toContain("— state.bag() returns { items, freeSlots, totalSlots, bags }");
+    expect((await call("run_snippet", { code: "const myBag = state.bag(); myBag.filter(Boolean)" })).text).toContain("— state.bag() returns { items, freeSlots, totalSlots, bags, keyring }");
     expect((await call("run_snippet", { code: "const x = {}; x.map(1)" })).text).not.toContain("state.bag() returns");
     // A name that is no tool gets no such line, and a file that holds such an error reads back exactly as stored.
     expect((await call("run_snippet", { code: "await walk_to_x()" })).text).not.toContain("is a tool");

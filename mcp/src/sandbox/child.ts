@@ -1726,7 +1726,7 @@ const BIGINT_STRINGIFY_RE = /serialize\s+(a\s+)?BigInt/i;
  * failure; the object is untouched.
  */
 const BAG_ARRAY_METHOD_RE = /^[\w$.()[\]'"]*bag[\w$.()[\]'"]*\.(map|filter|find|forEach|some|every|reduce|flatMap|slice|sort)\b.* is not a function/i;
-const BAG_SHAPE_NOTE = "state.bag() returns { items, freeSlots, totalSlots, bags }; its rows are the items array";
+const BAG_SHAPE_NOTE = "state.bag() returns { items, freeSlots, totalSlots, bags, keyring }; its rows are the items array";
 
 export function renderError(err: unknown): string {
   const text = renderErrorText(err);

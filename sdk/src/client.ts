@@ -1568,14 +1568,14 @@ const DOOR_HINT_HEAD = "a closed door";
  * is the way through. The guid is said once, in the call that uses it.
  * Proposed wording, for the operator's approval.
  */
-export function doorHint(p: MovePoint, d: MoveResultData, name?: string): string {
+export function doorHint(p: MovePoint, d: MoveResultData, name?: string, opens?: string): string {
   const door = d.door!;
   const who = name !== undefined && name !== "" ? `${name} (entry ${door.entry})` : `entry ${door.entry}`;
   const r = d.reachedPos;
   return (
     `${DOOR_HINT_HEAD}, ${who}, at (${fmtXY(door)}, z ${door.z.toFixed(1)}) stands across the route to (${fmtXY(p)})` +
     (r ? `; the walk stops short of it at reachedPos (${fmtXY(r)}, z ${r.z.toFixed(1)})` : "") +
-    `. Open it with interact("${door.guid}"), or find what opens it.`
+    `. ${opens ?? `Open it with interact("${door.guid}"), or find what opens it.`}`
   );
 }
 
@@ -2856,32 +2856,40 @@ function lockNeedsOf(body: ErrorBody): LockNeeds {
   };
 }
 
-/** The keyring's `invSlot<n>` (`KEYRING_SLOT_START`..`KEYRING_SLOT_END - 1`): bag 255 at these slots, as `use_item` takes them. */
-const KEYRING_FIRST_SLOT = 86;
-const KEYRING_LAST_SLOT = 117;
-
 /**
  * A carried key that fits: the first of `keys` in the bags (`state.bag()`
- * order), else on the keyring, which no view lists. The client finds the key
- * the same way, from its own inventory, before it uses it on the lock.
+ * order), else on the keyring (`state.bag().keyring`). The client finds the
+ * key the same way, from its own inventory, before it uses it on the lock.
  */
 function carriedKey(state: StateCache, keys: readonly number[]): BagSlotItem | undefined {
   if (keys.length === 0) return undefined;
-  const fits = (id: number | undefined): id is number => id !== undefined && keys.includes(id);
-  const inBag = state.bag().items.find((i) => fits(i.itemId));
-  if (inBag !== undefined) return inBag;
-  for (let slot = KEYRING_FIRST_SLOT; slot <= KEYRING_LAST_SLOT; slot++) {
-    const lo = state.self.fields.get(`invSlot${slot}Lo`);
-    const hi = state.self.fields.get(`invSlot${slot}Hi`);
-    if (!lo && !hi) continue;
-    const guid = formatGuid((BigInt(hi?.value ?? 0) << 32n) | BigInt((lo?.value ?? 0) >>> 0));
-    if (guid === "0") continue;
-    const item = state.nearby.get(guid);
-    const itemId = item?.entry?.value;
-    if (!fits(itemId)) continue;
-    return { bag: 255, slot, guid, itemId, count: item?.fields.get("stackCount")?.value, name: state.items.get(itemId)?.value?.name };
+  const fits = (i: BagSlotItem): boolean => i.itemId !== undefined && keys.includes(i.itemId);
+  const bag = state.bag();
+  return bag.items.find(fits) ?? bag.keyring.find(fits);
+}
+
+/** How a hint names a game object: its name quoted when the client has it, else its entry. */
+function objectLabel(state: StateCache, guid: string, entry?: number): string {
+  const name = state.units({ type: "gameObject" }).find((u) => u.guid === guidKey(guid))?.name;
+  return name !== undefined ? JSON.stringify(name) : entry !== undefined ? `game object ${entry}` : "that object";
+}
+
+/**
+ * What a lock takes, as the locked hint lists it: its key items by name where
+ * the item cache has them, and lockpicking; undefined when it takes neither.
+ * `usesKey` is the call that uses a fitting key the caller carries.
+ */
+function lockWays(state: StateCache, lock: LockNeeds, usesKey?: string): string | undefined {
+  const keyName = (id: number) => {
+    const n = state.items.get(id)?.value?.name;
+    return n === undefined ? `item ${id}` : `${JSON.stringify(n)} (item ${id})`;
+  };
+  const ways: string[] = [];
+  if (lock.keys.length > 0) {
+    ways.push(`its key, ${lock.keys.map(keyName).join(" or ")}, which you ${usesKey === undefined ? "do not carry" : `carry: ${usesKey} uses it`}`);
   }
-  return undefined;
+  if (lock.lockpick !== undefined) ways.push(`lockpicking ${lock.lockpick} (Pick Lock cast at it)`);
+  return ways.length > 0 ? ways.join(", or to ") : undefined;
 }
 
 /**
@@ -2893,20 +2901,54 @@ function carriedKey(state: StateCache, keys: readonly number[]): BagSlotItem | u
  * themselves).
  */
 export function lockedHint(state: StateCache, guid: string, lock: LockNeeds, usesKey?: string): string {
-  const name = state.units({ type: "gameObject" }).find((u) => u.guid === guid)?.name;
-  const what = name !== undefined ? JSON.stringify(name) : lock.entry !== undefined ? `game object ${lock.entry}` : "that object";
-  const keyName = (id: number) => {
-    const n = state.items.get(id)?.value?.name;
-    return n === undefined ? `item ${id}` : `${JSON.stringify(n)} (item ${id})`;
-  };
-  const ways: string[] = [];
-  if (lock.keys.length > 0) {
-    ways.push(`its key, ${lock.keys.map(keyName).join(" or ")}, which you ${usesKey === undefined ? "do not carry" : `carry: ${usesKey} uses it`}`);
-  }
-  if (lock.lockpick !== undefined) ways.push(`lockpicking ${lock.lockpick} (Pick Lock cast at it)`);
-  return ways.length > 0
-    ? `${what} is locked: it opens only to ${ways.join(", or to ")}; nothing was sent.`
+  const what = objectLabel(state, guid, lock.entry);
+  const ways = lockWays(state, lock, usesKey);
+  return ways !== undefined
+    ? `${what} is locked: it opens only to ${ways}; nothing was sent.`
     : `${what} is locked, and no key or lockpicking opens it: something in the world does; nothing was sent.`;
+}
+
+/**
+ * A lock this client was told of (a `409 locked` body) for one object, and
+ * whether the object carried `GO_FLAG_LOCKED` then. A lock is the template's
+ * and stands; the flag is what an instance script clears to let players
+ * through, so a lock learned while flagged is stale once the flag is gone.
+ */
+interface KnownLock {
+  readonly lock: LockNeeds;
+  readonly flagged: boolean;
+}
+
+/** `GO_FLAG_NOT_SELECTABLE`: a client cannot click the object, and the core ignores a use of it (`GameObject::Use`). */
+const GO_FLAG_NOT_SELECTABLE = 0x10;
+
+/**
+ * The sentence a shut door's move hint ends on (`doorHint`): what opens it,
+ * by what the client holds of it — its flags (locked, not selectable) and
+ * the lock a refusal named. A door the client cannot click is not sent to
+ * `interact`, and a lock the character cannot satisfy is said as the
+ * `locked` result says it; only a door with nothing barring it is "open it
+ * with interact". Nothing about levers or scripts: a client knows none.
+ */
+function doorOpensSentence(state: StateCache, guid: string, known: KnownLock | undefined): string {
+  const use = `interact("${guid}")`;
+  const flags = state.nearby.get(guidKey(guid))?.fields.get("goFlags")?.value ?? 0;
+  if ((flags & GO_FLAG_NOT_SELECTABLE) !== 0) return "It cannot be clicked, so interact does not open it; find what opens it.";
+  const flagged = (flags & GO_FLAG_LOCKED) !== 0;
+  const lock = known !== undefined && (flagged || !known.flagged) ? known.lock : undefined;
+  if (lock !== undefined) {
+    if (carriedKey(state, lock.keys) !== undefined) return `It is locked, and you carry its key: ${use} uses it.`;
+    // Ids, not names: the harness block holds 320 characters, and the
+    // locked result names the key in full.
+    const ways: string[] = [];
+    if (lock.keys.length > 0) ways.push(`its key (item ${lock.keys.join(" or ")}, not carried)`);
+    if (lock.lockpick !== undefined) ways.push(`lockpicking ${lock.lockpick} (Pick Lock)`);
+    return ways.length > 0
+      ? `It is locked: only ${ways.join(" or ")} opens it.`
+      : "It is locked, and no key or lockpicking opens it: something in the world does.";
+  }
+  if (flagged) return `It is locked: ${use} uses its key if you carry it, or names what opens it.`;
+  return `Open it with ${use}, or find what opens it.`;
 }
 /** Loot slot types the auto-loot sequence stores: ALLOW_LOOT (0) and OWNER (4). */
 const isStorableSlot = (i: { slotType: number }): boolean => i.slotType === 0 || i.slotType === 4;
@@ -2940,15 +2982,77 @@ function openRollsHint(rolls: readonly PendingRoll[], now: number): string {
 }
 
 /**
+ * How a door or button stands after a cast at it went off: `open` is its
+ * state as every client in range is sent it (`GAMEOBJECT_BYTES_1`), and
+ * `note` says it in a sentence. Absent when the cast's end was not heard.
+ */
+export interface OpenedFields {
+  readonly open?: boolean;
+  readonly note?: string;
+}
+
+/** A cast at a door or button that did not go off (`castSpell` at one, a key's use by `interact`). */
+export type OpeningCastFailed = {
+  readonly ok: false;
+  readonly status: "cast_failed";
+  readonly spellId: number;
+  /** Raw `SpellCastResult` code from `SMSG_CAST_FAILED` or `SMSG_SPELL_FAILURE`. */
+  readonly result: number;
+  /** The code's name: `interrupted`, `already_open`, `moving`, … */
+  readonly reason: string | undefined;
+  readonly hint: string;
+};
+
+/** How a cast at a door or button ended (`WrathClient.openingCastEnd`). */
+type OpeningEnd =
+  | { readonly kind: "silent" }
+  | { readonly kind: "refused"; readonly result: number }
+  | { readonly kind: "failed"; readonly result: number; readonly reason: string | undefined; readonly castMs: number }
+  | { readonly kind: "went"; readonly open: boolean | undefined };
+
+/** `GO_STATE_READY`: a door or button at rest, shut (byte 0 of `GAMEOBJECT_BYTES_1`); 0 and 2 are its open states. */
+const GO_STATE_READY = 1;
+
+/**
+ * How long after a cast at a door has gone off its state is waited for, in
+ * ms. The core opens it inside the cast's own effect (`Spell::EffectOpenLock`
+ * through `GameObject::UseDoorOrButton`), so the values update follows at
+ * once; this only bounds the socket.
+ */
+const DOOR_STATE_MS = 1_500;
+
+/**
+ * Why a cast at a door or button did not open it, said for the one case:
+ * `what` is the key or spell, `door` the object. An interrupt names no cause
+ * on the wire; a move this client sent during the cast is the one it can
+ * tell (`moved`), and the cast time is the start's own.
+ */
+function openingFailedHint(what: string, door: string, reason: string | undefined, result: number, moved: boolean, castMs: number): string {
+  const head = `${what} did not open ${door}`;
+  if (reason === "already_open") return `${head}: it is open already (already_open); go through before it closes again`;
+  if (reason === "interrupted") {
+    const secs = castMs > 0 ? ` ${Math.round(castMs / 1000)}s` : "";
+    return moved
+      ? `${head}: the${secs} cast was interrupted because you moved during it; stand still until the call returns`
+      : `${head}: the${secs} cast was interrupted, and the server names no cause; a hit or an interrupt effect ends some casts`;
+  }
+  const meaning = reason === undefined ? undefined : CAST_FAILURE_MEANING[reason];
+  return `${head}: the server refused the cast (${reason ?? `code ${result}`}${meaning === undefined ? "" : `: ${meaning}`})`;
+}
+
+/**
  * `interact(guid)`: the ack; on a chest, a refusal with the way that works
  * (the opcode would be dropped); on a locked door or button, the key's use
- * when one is carried (`key` names it, or its use's refusal), else a
- * `locked` refusal with what the lock takes; `too_far` when the cached
- * positions put the object past the reach the server measures a use by
- * (`distance`, in yards). Nothing is sent on a refusal.
+ * when one is carried (`key` names it), answered when its cast has ended:
+ * `open` and `note` say how the object stands after it, or the cast's
+ * failure (`cast_failed`, the interrupt or the server's refusal) or the
+ * item's (`refused`); else a `locked` refusal with what the lock takes;
+ * `too_far` when the cached positions put the object past the reach the
+ * server measures a use by (`distance`, in yards). Nothing is sent on a
+ * `chest`, `locked` or `too_far` refusal.
  */
 export type InteractResult =
-  | (ActionResponse & { readonly key?: number })
+  | (ActionResponse & OpenedFields & { readonly key?: number })
   | { readonly ok: false; readonly status: "chest"; readonly hint: string }
   | { readonly ok: false; readonly status: "too_far"; readonly distance: number; readonly hint: string }
   | ({ readonly ok: false; readonly status: "locked"; readonly hint: string } & LockNeeds)
@@ -3451,7 +3555,13 @@ const CAST_FAILURE_MEANING: Readonly<Record<string, string>> = {
   caster_aurastate:
     "you are not in the state it needs: an effect it requires on you is missing, or one you carry rules it out " +
     "(yours: state.aurasOf(state.self.guid))",
-  target_aurastate: "the target is not in the state this spell needs (e.g. low enough health)",
+  // target_aurastate is the same four checks on the target, and a health
+  // threshold (an execute) is one of its aura states: a priest read "low
+  // enough health" for a Power Word: Shield the target's Weakened Soul ruled
+  // out.
+  target_aurastate:
+    "the target is not in the state it needs: an effect it requires on the target is missing (or its health is not low " +
+    "enough), or one the target carries rules it out (its auras: state.aurasOf(its guid))",
   only_shapeshift: "needs a different stance or form",
   not_shapeshift: "it cannot be cast in your current stance or form",
   no_items_while_shapeshifted: "items cannot be used in your current form",
@@ -4875,6 +4985,17 @@ export type AcceptResurrectionResult =
   | { readonly ok: false; readonly status: "no_offer"; readonly hint: string }
   | { readonly ok: false; readonly status: "unconfirmed"; readonly casterGuid: string; readonly hint: string };
 
+/**
+ * `acceptGroupInvite` with no invitation pending: nothing was sent.
+ * `inGroup` is whether `state.group()` shows you in a group already.
+ */
+export interface AcceptGroupInviteRefusal {
+  readonly ok: false;
+  readonly status: "no_offer";
+  readonly inGroup: boolean;
+  readonly hint: string;
+}
+
 export interface SpiritHealerOptions {
   /** How long to wait for the resurrection after the activation, in ms. Default 5000. */
   timeout?: number;
@@ -5316,6 +5437,8 @@ export class WrathClient {
 
   /** `castSpell` casts awaiting the server's first word, by spell id (`castVerdict`). */
   private readonly pendingCasts = new Map<number, PendingCast>();
+  /** The locks `409 locked` bodies named, by object guid: what a shut door's move hint says opens it (`doorOpensSentence`). */
+  private readonly knownLocks = new Map<string, KnownLock>();
 
   /** Until when (epoch ms) a first `unstuck()` stays armed for the confirming call; undefined when not armed. */
   private unstuckArmedUntil: number | undefined;
@@ -6011,7 +6134,8 @@ export class WrathClient {
     // unstuck() pointer, which are for a route that does not exist; nor does
     // it open or end a stretch of those refusals.
     if (status === "path_incomplete" && data.door !== undefined) {
-      return doorHint(point, data, this.state.nearby.get(data.door.guid)?.name?.value);
+      const g = data.door.guid;
+      return doorHint(point, data, this.state.nearby.get(g)?.name?.value, doorOpensSentence(this.state, g, this.knownLocks.get(guidKey(g))));
     }
     // A swim line the module refused: the line's hint, with neither the
     // flight note nor the unstuck() pointer, since open water is not ground a
@@ -6251,15 +6375,24 @@ export class WrathClient {
    * (`CastTargetOptions`). A `targetPoint` that names no point (no z, a unit
    * out of view) is answered `{ ok: false, status: "unknown_target", hint }`
    * with nothing sent.
+   *
+   * A cast at a door or button (a rogue's Pick Lock, an Opening) is waited
+   * out instead (`castAtDoor`): it resolves when the cast has ended, with
+   * the object's state after it (`open`, `note`), or `cast_failed` with the
+   * interrupt or refusal that ended it. Moving cancels such a cast, and the
+   * door it opens closes again on its own.
    */
   castSpell(
     spellId: number,
     targetGuid?: GuidOrUnit,
     options: CastTargetOptions = {},
-  ): Promise<WithResolved<ActionResponse | CastPointRefusal>> {
+  ): Promise<WithResolved<(ActionResponse & OpenedFields) | CastPointRefusal | OpeningCastFailed>> {
     const aim = this.castAim(options, "castSpell");
     if ("refusal" in aim) return Promise.resolve(aim.refusal);
-    const run = (guid: string | undefined) => this.trackedCast(spellId, guid, aim).then((out) => withResolved(aim, out));
+    const run = (guid: string | undefined) =>
+      (guid !== undefined && this.isDoorOrButton(guid) ? this.castAtDoor(spellId, guid, aim) : this.trackedCast(spellId, guid, aim)).then(
+        (out) => withResolved(aim, out),
+      );
     if (targetGuid === undefined) return run(undefined);
     return this.byName(targetGuid, "castSpell(spellId, targetGuid)", run);
   }
@@ -6287,8 +6420,152 @@ export class WrathClient {
     return aim;
   }
 
-  /** The `cast_spell` POST, watched for the server's verdict (`castVerdict`). */
-  private async trackedCast(spellId: number, targetGuid: string | undefined, aim: CastAim = {}): Promise<ActionResponse> {
+  /**
+   * `castSpell` at a door or button: the cast sent as any other (`trackedCast`,
+   * its refusals included) and waited out (`openingCastEnd`), the answer and
+   * its hint the call's own rather than the verdict watch's.
+   */
+  private async castAtDoor(spellId: number, guid: string, aim: CastAim): Promise<(ActionResponse & OpenedFields) | OpeningCastFailed> {
+    const sinceSeq = this.events.recent(1)[0]?.seq;
+    const sentAt = Date.now();
+    const ack = await this.trackedCast(spellId, guid, aim, false);
+    const end = await this.openingCastEnd(spellId, guid, sinceSeq);
+    const spell = this.state.spell(spellId)?.name;
+    const out = this.openingAnswer("castSpell", ack, end, spell === undefined ? `spell ${spellId}` : `${spell} (${spellId})`, spellId, guid, sentAt);
+    // No item was used, so no item refusal is heard (`openingCastEnd`).
+    return out as (ActionResponse & OpenedFields) | OpeningCastFailed;
+  }
+
+  /** Whether the state cache knows `guid` as a door or a button. */
+  private isDoorOrButton(guid: string): boolean {
+    const key = guidKey(guid);
+    if (this.state.nearby.get(key)?.objectType?.value !== "gameObject") return false;
+    return this.state.units({ type: "gameObject" }).some((u) => u.guid === key && (u.goType === "door" || u.goType === "button"));
+  }
+
+  /**
+   * How a cast at a door or button ended, read as `unstuck` reads Stuck's:
+   * the server's first word on it (the start, the go, or a refusal), then,
+   * after a start, its end within the cast time; after the go, the object's
+   * own state, which the spell's effect changes and every client in range is
+   * sent (`DOOR_STATE_MS`). The lock is checked again in that effect, so a
+   * refusal can follow the go. With `item`, an inventory refusal of that
+   * item is this cast's answer too. Events since `sinceSeq` count: the
+   * handler answers in the same tick as the dispatch.
+   */
+  private async openingCastEnd(spellId: number, guid: string, sinceSeq: number | undefined, item?: string): Promise<OpeningEnd> {
+    const self = this.state.self.guid;
+    const own = (caster: string): boolean => self === undefined || guidKey(caster) === self;
+    const refusal = (e: StreamEvent): boolean => {
+      if (isEvent(e, "SMSG_CAST_FAILED")) {
+        const d = e.data as CastFailedData;
+        return d.spellId === spellId && d.reason !== "dont_report";
+      }
+      if (isEvent(e, "SMSG_SPELL_FAILURE")) {
+        const d = e.data as SpellFailureData;
+        return d.spellId === spellId && d.reason !== "dont_report" && own(d.casterGuid);
+      }
+      return false;
+    };
+    let from = sinceSeq;
+    const word = (e: StreamEvent): boolean => {
+      if ((from !== undefined && e.seq <= from) || isDecodeError(e.data)) return false;
+      if (isEvent(e, "SMSG_SPELL_START")) return (e.data as SpellStartData).spellId === spellId && own((e.data as SpellStartData).casterGuid);
+      if (isEvent(e, "SMSG_SPELL_GO")) return (e.data as SpellGoData).spellId === spellId && own((e.data as SpellGoData).casterGuid);
+      if (item !== undefined && isEvent(e, "SMSG_INVENTORY_CHANGE_FAILURE")) return isOwnInventoryFailure(e.data as InventoryChangeFailureData, item);
+      return refusal(e);
+    };
+    const wait = async (ms: number, description: string): Promise<StreamEvent | undefined> => {
+      try {
+        return await this.waitEvent(word, { timeout: Math.max(1, ms), description });
+      } catch (e) {
+        if (e instanceof EventTimeoutError) return undefined;
+        throw e;
+      }
+    };
+    let castMs = 0;
+    let verdict = await wait(CAST_VERDICT_MS, `the server's answer to spell ${spellId} at ${guid}`);
+    if (verdict !== undefined && isEvent(verdict, "SMSG_SPELL_START")) {
+      castMs = (verdict.data as SpellStartData).castTimeMs;
+      from = verdict.seq;
+      verdict = await wait(castMs + CAST_VERDICT_MS, `the end of spell ${spellId} at ${guid} (SMSG_SPELL_GO, or its failure)`);
+    }
+    if (verdict === undefined) return { kind: "silent" };
+    if (isEvent(verdict, "SMSG_INVENTORY_CHANGE_FAILURE")) return { kind: "refused", result: (verdict.data as InventoryChangeFailureData).result };
+    if (!isEvent(verdict, "SMSG_SPELL_GO")) {
+      const d = verdict.data as CastFailedData | SpellFailureData;
+      return { kind: "failed", result: d.result, reason: d.reason, castMs };
+    }
+    const goSeq = verdict.seq;
+    const goState = (): number | undefined => this.state.nearby.get(guidKey(guid))?.fields.get("goState")?.value;
+    const opened = (): boolean => {
+      const st = goState();
+      return st !== undefined && st !== GO_STATE_READY;
+    };
+    if (!opened()) {
+      try {
+        const after = await this.waitEvent((e) => opened() || (e.seq > goSeq && !isDecodeError(e.data) && refusal(e)), {
+          timeout: DOOR_STATE_MS,
+          description: `the state of ${guid} after spell ${spellId} went off`,
+        });
+        if (!opened()) {
+          const d = after.data as CastFailedData | SpellFailureData;
+          return { kind: "failed", result: d.result, reason: d.reason, castMs };
+        }
+      } catch (e) {
+        if (!(e instanceof EventTimeoutError)) throw e;
+      }
+    }
+    const st = goState();
+    return { kind: "went", open: st === undefined ? undefined : st !== GO_STATE_READY };
+  }
+
+  /**
+   * A cast at a door or button answered from how it ended: the ack with the
+   * object's state after it (`open`, `note`), or the failure, its hint noted
+   * for `method` as every failed call's is. Silence is the ack alone.
+   */
+  private openingAnswer<T extends ActionResponse>(
+    method: "interact" | "castSpell",
+    base: T,
+    end: OpeningEnd,
+    what: string,
+    spellId: number,
+    guid: string,
+    sentAt: number,
+  ): (T & OpenedFields) | OpeningCastFailed | { readonly ok: false; readonly status: "refused"; readonly result: number; readonly hint: string } {
+    const door = objectLabel(this.state, guid);
+    if (end.kind === "silent") return base;
+    if (end.kind === "refused") {
+      const hint = `${what} was not used: ${inventoryResultText(end.result) ?? `inventory error ${end.result}`}`;
+      this.noteActionHint(method, "refused", hint);
+      return { ok: false, status: "refused", result: end.result, hint };
+    }
+    if (end.kind === "failed") {
+      const hint = openingFailedHint(what, door, end.reason, end.result, this.ownMoveSince(sentAt), end.castMs);
+      this.noteActionHint(method, method === "castSpell" ? (end.reason ?? `code_${end.result}`) : "cast_failed", hint);
+      return { ok: false, status: "cast_failed", spellId, result: end.result, reason: end.reason, hint };
+    }
+    if (end.open === undefined) return base;
+    const note = end.open
+      ? `${door} is open now; it closes again on its own after a few seconds, so go through at once`
+      : `the cast went off, but ${door} still shows closed`;
+    return { ...base, open: end.open, note };
+  }
+
+  /** The lock a `409 locked` body names, remembered for `guid` (`knownLocks`) with the object's locked flag as it stands. */
+  private noteLock(guid: string, body: ErrorBody): LockNeeds {
+    const lock = lockNeedsOf(body);
+    const flags = this.state.nearby.get(guidKey(guid))?.fields.get("goFlags")?.value ?? 0;
+    this.knownLocks.set(guidKey(guid), { lock, flagged: (flags & GO_FLAG_LOCKED) !== 0 });
+    return lock;
+  }
+
+  /**
+   * The `cast_spell` POST, watched for the server's verdict (`castVerdict`)
+   * unless `watch` is false, for a caller that reads the verdict itself.
+   */
+  private async trackedCast(spellId: number, targetGuid: string | undefined, aim: CastAim = {}, watch = true): Promise<ActionResponse> {
     // The two casts the cache can tell will never go off, refused with
     // nothing sent: a dead caster (a body or a ghost; the core answers
     // caster_dead), save Stuck, which may be cast dead (`STUCK_SPELL`), and a
@@ -6315,7 +6592,7 @@ export class WrathClient {
       expiresAt: Date.now() + CAST_VERDICT_MS,
       origin: this.originOf?.(),
     };
-    this.pendingCasts.set(spellId, cast);
+    if (watch) this.pendingCasts.set(spellId, cast);
     try {
       return await this.dispatchCast(spellId, targetGuid, aim);
     } catch (err) {
@@ -6323,7 +6600,7 @@ export class WrathClient {
       // An open-hand Opening spell at an object flagged locked: refused by
       // the module, nothing sent, and said as castSpell's other refusals are.
       if (err instanceof WrathRequestError && err.code === "locked" && targetGuid !== undefined) {
-        const lock = lockNeedsOf(err.body);
+        const lock = this.noteLock(targetGuid, err.body);
         const usesKey = carriedKey(this.state, lock.keys) === undefined
           ? undefined
           : `${this.isChest(targetGuid) ? "lootCorpse" : "interact"}("${targetGuid}")`;
@@ -6570,9 +6847,9 @@ export class WrathClient {
       return await this.action({ action: "interact", guid });
     } catch (e) {
       if (!(e instanceof WrathRequestError && e.code === "locked")) throw e;
-      const lock = lockNeedsOf(e.body);
+      const lock = this.noteLock(guid, e.body);
       const key = carriedKey(this.state, lock.keys);
-      if (key !== undefined) return this.useKeyAt(key, guid);
+      if (key !== undefined) return this.useKeyAt(key, guid, true);
       const hint = lockedHint(this.state, guid, lock);
       this.noteActionHint("interact", "locked", hint);
       return { ok: false, status: "locked", ...lock, hint };
@@ -6583,15 +6860,27 @@ export class WrathClient {
    * Use a carried key on a locked object, as a client does: `use_item` of
    * the key aimed at it, the key's own Opening spell, which the server checks
    * against the lock's key items (`Spell::CanOpenLock`). The server's refusal
-   * of the spell, or of the item, comes back as `useItem`'s does.
+   * of the spell, or of the item, comes back as `useItem`'s does. With
+   * `untilEnd` (a door or button, `interact`) the cast is waited out
+   * (`openingCastEnd`): its own cast time, during which moving cancels it,
+   * and the object's state after it. A chest's caller waits for its loot
+   * window instead.
    */
   private async useKeyAt(
     key: BagSlotItem,
     guid: string,
-  ): Promise<(ActionResponse & { key: number }) | Extract<UseItemResult, { ok: false; status: "cast_failed" | "refused" }>> {
+    untilEnd = false,
+  ): Promise<(ActionResponse & OpenedFields & { key: number }) | Extract<UseItemResult, { ok: false; status: "cast_failed" | "refused" }>> {
     const sinceSeq = this.events.recent(1)[0]?.seq;
+    const sentAt = Date.now();
     const ack = await this.action({ action: "use_item", bag: key.bag, slot: key.slot, targetGuid: guid });
     const spellId = onUseSpellOf(this.state, key);
+    if (spellId !== undefined && untilEnd) {
+      const end = await this.openingCastEnd(spellId, guid, sinceSeq, key.guid);
+      const label = `${JSON.stringify(key.name ?? `item ${key.itemId ?? "?"}`)} (spell ${spellId})`;
+      const base: ActionResponse & { key: number } = { ...ack, key: key.itemId ?? 0 };
+      return this.openingAnswer("interact", base, end, label, spellId, guid, sentAt);
+    }
     if (spellId !== undefined) {
       const refusal = await this.useItemVerdict(key, spellId, sinceSeq, { targetGuid: guid });
       // useItemVerdict answers only these two refusals.
@@ -6626,7 +6915,7 @@ export class WrathClient {
         // module's 409, nothing sent): its key, carried, is used on it the
         // way interact uses a door's, and the window it opens is awaited.
         if (!(e instanceof WrathRequestError && e.code === "locked")) throw e;
-        const lock = lockNeedsOf(e.body);
+        const lock = this.noteLock(guid, e.body);
         const key = carriedKey(this.state, lock.keys);
         if (key === undefined) return { locked: lock };
         const used = await this.useKeyAt(key, guid);
@@ -7203,7 +7492,12 @@ export class WrathClient {
     if (glyphSlot !== undefined && !(Number.isInteger(glyphSlot) && glyphSlot >= 0 && glyphSlot < GLYPH_SLOTS)) {
       throw new TypeError(`useItem(..., { glyphSlot }): glyphSlot is a glyph slot 0-${GLYPH_SLOTS - 1} (got ${JSON.stringify(glyphSlot)})`);
     }
-    const found = resolveItemSlot(this.state.bag().items, bagOrName, slot as number | undefined, "useItem(bagOrName, slot?)", "state.bag()", "first");
+    // The keyring is carried too: a key is used by its name as any item is.
+    const carried = (): BagSlotItem[] => {
+      const b = this.state.bag();
+      return [...b.items, ...b.keyring];
+    };
+    const found = resolveItemSlot(carried(), bagOrName, slot as number | undefined, "useItem(bagOrName, slot?)", "state.bag()", "first");
     if ("refusal" in found) throw new TypeError(found.refusal);
     const aim = this.castAim(options, "useItem");
     if ("refusal" in aim) return aim.refusal;
@@ -7212,7 +7506,7 @@ export class WrathClient {
     const where = found.resolved === undefined && aim.resolved !== undefined ? { ...found, resolved: aim.resolved } : found;
     const { bag } = where;
     slot = where.slot;
-    const item = this.state.bag().items.find((i) => i.bag === bag && i.slot === slot);
+    const item = carried().find((i) => i.bag === bag && i.slot === slot);
     const startQuest = questStartedBy(this.state, item);
     const spellId = onUseSpellOf(this.state, item);
     // The module accepts an item with neither an on-use spell nor a quest to
@@ -8455,12 +8749,21 @@ export class WrathClient {
 
   /**
    * Accept the pending invitation (`CMSG_GROUP_ACCEPT`) and return the party
-   * once the server lists it (`SMSG_GROUP_LIST`). Throws when there is no
-   * pending invite in `state.group()`.
+   * once the server lists it (`SMSG_GROUP_LIST`). With no pending invite in
+   * `state.group()` nothing is sent and the answer is `no_offer`, as
+   * `acceptResurrection`'s is with no offer, saying whether you are already
+   * in a group (`inGroup`): a member of a party formed before the run
+   * accepting by habit is told so, not thrown at.
    */
-  async acceptGroupInvite(options: GroupOptions = {}): Promise<GroupState> {
-    if (this.state.group()?.pendingInvite === undefined) {
-      throw new Error("acceptGroupInvite(): no invitation is pending (state.group()?.pendingInvite is undefined) — nobody has invited you, or the invite already expired");
+  async acceptGroupInvite(options: GroupOptions = {}): Promise<GroupState | AcceptGroupInviteRefusal> {
+    const group = this.state.group();
+    if (group?.pendingInvite === undefined) {
+      const inGroup = group?.inGroup === true;
+      const hint = inGroup
+        ? "no group invitation is pending, and you are already in a group (state.group().inGroup): there is nothing to accept; nothing was sent"
+        : "no group invitation is pending (state.group()?.pendingInvite is undefined): nobody has invited you, or the invite already expired; nothing was sent";
+      this.noteActionHint("acceptGroupInvite", "no_offer", hint);
+      return { ok: false, status: "no_offer", inGroup, hint };
     }
     const sinceSeq = this.events.recent(1)[0]?.seq;
     await this.raw("CMSG_GROUP_ACCEPT", [{ u32: 0 }]);
@@ -12189,6 +12492,11 @@ export const CLIENT_PLUMBING: ReadonlySet<string> = new Set([
   "targetGuid",
   "isChest",
   "useKeyAt",
+  "castAtDoor",
+  "isDoorOrButton",
+  "openingCastEnd",
+  "openingAnswer",
+  "noteLock",
   "useGameObject",
   "openChest",
   "emptyLootWindow",

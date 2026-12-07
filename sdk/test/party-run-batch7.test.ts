@@ -254,7 +254,7 @@ const castWorld = () => frames([...loginSequence, SPELLS, selfCreate, creatureCr
 describe("cast refusals a client explains say what they need", () => {
   // a2 tank: 132 Revenge refusals read "the server refused it"; one Hamstring
   // in Defensive Stance read the same.
-  test("caster_aurastate, only_shapeshift and fleeing name the requirement", async () => {
+  test("caster_aurastate, only_shapeshift, fleeing and target_aurastate name the requirement", async () => {
     const stub = startStub({ onConnect: castWorld });
     const client = await inWorld(stub);
     await folded(client, "SMSG_CREATURE_QUERY_RESPONSE", creatureQuery.seq);
@@ -272,6 +272,12 @@ describe("cast refusals a client explains say what they need", () => {
     );
     expect(await refuse(1715, 94)).toBe("castSpell only_shapeshift: Hock (1715) on Thistlebore: needs a different stance or form");
     expect(await refuse(7322, 34)).toBe("castSpell fleeing: Frost Lance (7322) on Thistlebore: you are fleeing (feared) and cannot act");
+    // A Power Word: Shield on a target with Weakened Soul read "e.g. low enough health": both sides now, and the target's auras.
+    expect(await refuse(7322, 111)).toBe(
+      "castSpell target_aurastate: Frost Lance (7322) on Thistlebore: the target is not in the state it needs: an effect it requires " +
+        "on the target is missing (or its health is not low enough), or one the target carries rules it out " +
+        "(its auras: state.aurasOf(its guid))",
+    );
     client.close();
     await stub.stop();
   });

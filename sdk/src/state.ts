@@ -1328,6 +1328,12 @@ export interface BagContents {
   readonly totalSlots: number;
   /** Worn bags (equipment slots 19-22), in slot order. */
   readonly bags: readonly WornBag[];
+  /**
+   * The keyring, which a client shows beside the bags: each key at `bag` 255
+   * and its keyring `slot` (86-117), what `useItem` takes. Not in `items`,
+   * and not counted in `freeSlots` or `totalSlots`.
+   */
+  readonly keyring: readonly BagSlotItem[];
 }
 
 /**
@@ -2219,7 +2225,12 @@ export interface UnitFilter {
    * and the results stay in nearest-first order.
    */
   name?: string | RegExp;
-  type?: "unit" | "player" | "gameObject" | "corpse";
+  /**
+   * What kind of object: `"unit"` (a creature, an NPC; `"creature"`, the
+   * core's own word for it, reads the same), `"player"`, `"gameObject"` or
+   * `"corpse"`. Rows still say `"unit"`.
+   */
+  type?: "unit" | "creature" | "player" | "gameObject" | "corpse";
   /**
    * `true` keeps units and players whose health was observed above 0; `false`
    * those whose health was observed at 0. Anything whose health is
@@ -2877,8 +2888,8 @@ export class StateCache {
    * the bank or a bank bag's contents, whose items the turn-in refuses.
    * Reading only the player's own inventory fields missed everything in a
    * worn bag, so a collect objective read `have: 0` while the quest log said
-   * complete; and a key, which sits on the keyring that no view lists, read
-   * `have: 0` the same way.
+   * complete; and a key, which sits on the keyring (`bag().keyring`, not
+   * `bag().items`), read `have: 0` the same way.
    */
   private carriedItems(): { itemId: number | undefined; count: number | undefined }[] {
     const out: { itemId: number | undefined; count: number | undefined }[] = [];
@@ -2969,7 +2980,26 @@ export class StateCache {
       totalSlots += numSlots;
       for (const c of contents) items.push(this.bagRow(i.slot, c.slot, c.guid));
     }
-    return { items, freeSlots: totalSlots - items.length, totalSlots, bags };
+    return { items, freeSlots: totalSlots - items.length, totalSlots, bags, keyring: this.keyringRows() };
+  }
+
+  /**
+   * The keyring's occupied slots (`PLAYER_FIELD_KEYRING_SLOT_1`, the PRIVATE
+   * `invSlot86`..`117` on self), joined as the bags are. The module serves
+   * them; before, only a collect objective's count and `interact`'s search
+   * for a door's key read them, so a model never saw the key it held.
+   */
+  private keyringRows(): BagSlotItem[] {
+    const out: BagSlotItem[] = [];
+    for (let slot = KEYRING_FIRST_SLOT; slot <= KEYRING_LAST_SLOT; slot++) {
+      const lo = this.self.fields.get(`invSlot${slot}Lo`);
+      const hi = this.self.fields.get(`invSlot${slot}Hi`);
+      if (!lo && !hi) continue;
+      const guid = formatGuid((BigInt(hi?.value ?? 0) << 32n) | BigInt((lo?.value ?? 0) >>> 0));
+      if (guid === "0") continue;
+      out.push(this.bagRow(BACKPACK_BAG, slot, guid));
+    }
+    return out;
   }
 
   /**
@@ -6263,6 +6293,11 @@ const UNIT_FILTER_KEY_HINTS: Readonly<Record<string, string>> = {
   hostile: 'use reaction: "hostile"',
 };
 const UNIT_FILTER_TYPES = ["unit", "player", "gameObject", "corpse"] as const;
+/**
+ * Other names for a `type` word, each with one reading: a creature is what
+ * the core calls every non-player unit (`TYPEID_UNIT`), which is `"unit"`.
+ */
+const UNIT_FILTER_TYPE_ALIASES: Readonly<Record<string, (typeof UNIT_FILTER_TYPES)[number]>> = { creature: "unit" };
 
 /**
  * A closed vocabulary's members by their lowercase spelling. Letter case
@@ -6492,11 +6527,13 @@ function normalizeUnitFilter(filter: UnitFilter | undefined): NormalizedUnitFilt
     // Letter case is folded ("gameobject" is "gameObject"); any other
     // near-miss ("npc", "object") has more than one plausible reading, so
     // reject rather than pick.
-    const type = canonicalWord(UNIT_FILTER_TYPE_WORDS, filter.type);
+    const type =
+      canonicalWord(UNIT_FILTER_TYPE_WORDS, filter.type) ??
+      (typeof filter.type === "string" ? UNIT_FILTER_TYPE_ALIASES[filter.type.toLowerCase()] : undefined);
     if (type === undefined) {
       throw filterError(
         `type received ${showValue(filter.type)}, expected one of ${UNIT_FILTER_TYPES.map(showValue).join(", ")} ` +
-          "(any letter case).",
+          '(any letter case; "creature" reads as "unit").',
       );
     }
     out.type = type;
@@ -6608,8 +6645,8 @@ const QUEST_ID_FIELD = /^quest\d+Id$/;
 /**
  * The last `invSlot<n>` this view reads: the bank bags. Older modules stop at
  * 38; newer ones also serve the vendor buyback slots (74-85, `buyback()`), the
- * keyring (86-117) and currency tokens (118-149), which no view lists; only a
- * collect objective's count reads the last two (`carriedItems`).
+ * keyring (86-117, `bag().keyring`) and currency tokens (118-149), which no
+ * view lists; a collect objective's count reads both (`carriedItems`).
  */
 const INVENTORY_LAST_SLOT = 73;
 /** The vendor buyback slots' `invSlot<n>` (`BUYBACK_SLOT_START`, `BUYBACK_SLOT_END - 1`). */
@@ -6618,6 +6655,8 @@ const BUYBACK_LAST_SLOT = 85;
 /** The keyring's first and the currency tokens' last `invSlot<n>` (`KEYRING_SLOT_START`, `CURRENCYTOKEN_SLOT_END - 1`). */
 const KEYRING_FIRST_SLOT = 86;
 const CURRENCY_LAST_SLOT = 149;
+/** The keyring's last `invSlot<n>` (`KEYRING_SLOT_END - 1`). */
+const KEYRING_LAST_SLOT = 117;
 /** `PLAYER_SKILL_INFO_1_1` holds 128 skill slots of three packed u32s each. */
 const SKILL_SLOTS = 128;
 
