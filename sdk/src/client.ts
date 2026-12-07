@@ -149,6 +149,7 @@ import {
   type CorpseLocation,
   type NearbyObject,
   type Point3,
+  type GameObjectTypeName,
   type ItemInfo,
   type QuestGiverStatusName,
   type QuestLogEntry,
@@ -661,7 +662,29 @@ function assertMovePoint(point: unknown, method: string): asserts point is MoveP
  * What a move target resolved to: a point to walk to (with a note when the
  * resolution is worth stating), or nothing walkable at all.
  */
-type ResolvedMoveTarget = { point: MovePoint; guid?: string; note?: string } | { unknown: string };
+type ResolvedMoveTarget = { point: AimedPoint; guid?: string; note?: string } | { unknown: string };
+
+/**
+ * A move's point, with the map the caller's own object named it on when it
+ * carried one (a `WorldPosition`: `state.self.position.value`, a corpse, a
+ * bind point, another character's position). The map is never sent: a move
+ * walks the map the character stands on. It is read only so a refusal does
+ * not measure to a point on another map as if it were on this one.
+ */
+type AimedPoint = MovePoint & { readonly map?: number };
+
+/** The map a caller's object names, when it carries a whole one. */
+function mapOf(target: unknown): number | undefined {
+  if (target === null || typeof target !== "object") return undefined;
+  const map = (target as { map?: unknown }).map;
+  return typeof map === "number" && Number.isInteger(map) ? map : undefined;
+}
+
+/** `point` with the map `target` names, when it names one. */
+function aimed(point: MovePoint, target: unknown): AimedPoint {
+  const map = mapOf(target);
+  return map === undefined ? point : { ...point, map };
+}
 
 /** The guid a move target names, or undefined when it is (meant to be) a point. */
 function moveTargetGuid(target: unknown): string | bigint | undefined {
@@ -713,7 +736,7 @@ function resolveMoveTarget(target: unknown, state: StateCache, method: string): 
     // Not a guid-shaped argument: the point path, byte-identical to before —
     // including the message a bare number or a two-axis object earns.
     assertMovePoint(target, method);
-    return { point: { x: target.x, y: target.y, z: target.z } };
+    return { point: aimed({ x: target.x, y: target.y, z: target.z }, target) };
   }
   let key: string;
   try {
@@ -737,7 +760,7 @@ function resolveMoveTarget(target: unknown, state: StateCache, method: string): 
   const own = ownPoint(target);
   if (own !== undefined) {
     return {
-      point: own,
+      point: aimed(own, target),
       guid: key,
       note:
         `guid ${key} is not in view any more, so this walked to (${fmtXY(own)}) — where the object you ` +
@@ -1388,6 +1411,16 @@ export interface MoveDoor {
 const MOVE_REACH_YARDS = 250;
 
 /**
+ * What one move covers, the `too_far` hint's recovery. The module's 250y is
+ * not what a snippet can walk: it is ended at 30s, ~200y at run speed, and an
+ * awaited walk past that killed 14+ snippets across every model (operator,
+ * 2026-11-18). The limit stays the module's.
+ */
+const MOVE_REACH_SENTENCE =
+  `one move (moveTo or moveToAsync alike) covers ~250y, but an awaited moveTo in a snippet only ~200y, ` +
+  `what its 30s allow at run speed. Walk to an intermediate point; walk farther from a routine or with moveToAsync.`;
+
+/**
  * Per-status recovery recipes (what happened, what it means,
  * the next step), in the result rather than in a trajectory nobody reads twice.
  * Before the module split `no_path` into causes one hint
@@ -1409,14 +1442,7 @@ export const MOVE_HINTS: Readonly<Record<string, (point: MovePoint, data: MoveRe
         `one flown move (moveTo or moveToAsync alike) covers ~250y up or down. Fly to an intermediate height first.`
       );
     }
-    // The module's 250y is not what a snippet can walk: it is ended at 30s,
-    // ~200y at run speed, and an awaited walk past that killed 14+ snippets
-    // across every model (operator, 2026-11-18). The limit stays the module's.
-    return (
-      `(${fmtXY(p)}) is ${Math.round(across)}y from where you stand, in a straight line; ` +
-      `one move (moveTo or moveToAsync alike) covers ~250y, but an awaited moveTo in a snippet only ~200y, ` +
-      `what its 30s allow at run speed. Walk to an intermediate point; walk farther from a routine or with moveToAsync.`
-    );
+    return `(${fmtXY(p)}) is ${Math.round(across)}y from where you stand, in a straight line; ${MOVE_REACH_SENTENCE}`;
   },
   no_mesh: (p) =>
     `no navmesh is loaded under you or under (${fmtXY(p)}); this is a harness data limitation, not a route ` +
@@ -2450,7 +2476,8 @@ const MOVEFLAG_ONTRANSPORT = 0x200;
  * call goes out as a client's would. Only a creature or a mailbox is judged:
  * a player has no NPC range (the core puts none on a player sharing a quest),
  * and any other game object's reach is its model's box, which the cache does
- * not know (a large questgiver object's can run well past 30y). A creature
+ * not know (a large questgiver object's can run well past 30y); a plain use
+ * of one is measured otherwise, by `gameObjectUseOutOfReach`. A creature
  * riding a transport is not judged either: its cached position is where the
  * transport was when the server last sent it. Nor is anything while the
  * character sits in a vehicle, whose seat carries it without a position of
@@ -2471,6 +2498,76 @@ function interactOutOfReach(state: StateCache, guid: GuidArg): number | undefine
   if (typeof moveFlags === "number" && (moveFlags & MOVEFLAG_ONTRANSPORT) !== 0) return undefined;
   const distance = distanceToUnit(state, guid);
   return distance !== undefined && distance > INTERACT_REACH_CEILING ? Math.round(distance) : undefined;
+}
+
+/**
+ * `GameObject::GetInteractionDistance` by type, in yards: the radius a plain
+ * use (`CMSG_GAMEOBJ_USE`) is measured against. A type not listed takes the
+ * core's `INTERACTION_DISTANCE`.
+ */
+const GO_USE_DISTANCE: Readonly<Partial<Record<GameObjectTypeName, number>>> = {
+  areadamage: 0,
+  questgiver: 5.5555553,
+  text: 5.5555553,
+  flagstand: 5.5555553,
+  flagdrop: 5.5555553,
+  mini_game: 5.5555553,
+  binder: 10,
+  chair: 3,
+  barber_chair: 3,
+  fishingnode: 100,
+  fishinghole: 20.5,
+  camera: 5,
+  map_object: 5,
+  dungeon_difficulty: 5,
+  destructible_building: 5,
+  door: 5,
+  guild_bank: 10,
+  mailbox: 10,
+};
+/** `INTERACTION_DISTANCE`, the use radius of every type `GO_USE_DISTANCE` does not list. */
+const GO_USE_DEFAULT_DISTANCE = 5.5;
+/** `DEFAULT_WORLD_OBJECT_SIZE`: a game object's own size is this times its scale (`WorldObject::GetObjectSize`). */
+const WORLD_OBJECT_SIZE = 0.389;
+/** `DEFAULT_COMBAT_REACH`: a player's combat reach is this times its scale (`Player::SetObjectScale`). */
+const PLAYER_COMBAT_REACH = 1.5;
+/** Yards past the core's reach before a use is refused locally: a self position a moment old, and rounding. */
+const GO_USE_SLACK = 1;
+/** `GO_FLAG_LOCKED`: the module judges such an object's lock first, and a key's use has a reach of its own. */
+const GO_FLAG_LOCKED = 0x2;
+
+/**
+ * The yards to a game object and the reach a plain use of it has when the
+ * cache proves the use out of that reach, else undefined and the use goes out
+ * as a client's would. The core drops a `CMSG_GAMEOBJ_USE` from further away
+ * without a word (`HandleGameObjectUseOpcode`: `IsWithinDistInMap` with the
+ * type's interaction distance, plus the object's size and the player's combat
+ * reach, in three dimensions), so an ack alone would say nothing happened.
+ * That test is a sphere round the object's origin, every term of it served
+ * (the type, both scales, both positions), unlike the model box the other
+ * object calls are measured by (`interactOutOfReach`). Not judged: anything
+ * whose type, scale or position is unobserved, an object flagged locked
+ * (its key's use is what goes out, at the key spell's own reach), a
+ * transport, an object riding one, or anything while the character sits in
+ * a vehicle.
+ */
+function gameObjectUseOutOfReach(state: StateCache, guid: string): { distance: number; reach: number; name: string | undefined } | undefined {
+  if (state.self.vehicle !== undefined) return undefined;
+  const obj = state.nearby.get(guidKey(guid));
+  if (obj === undefined || obj.objectType?.value !== "gameObject") return undefined;
+  const view = state.units({ type: "gameObject" }).find((u) => u.guid === guidKey(guid));
+  const type = view?.goType;
+  if (type === undefined || type === "unknown" || type === "transport" || type === "mo_transport") return undefined;
+  if (((obj.fields.get("goFlags")?.value ?? 0) & GO_FLAG_LOCKED) !== 0) return undefined;
+  const moveFlags = obj.fields.get("moveFlags")?.value;
+  if (typeof moveFlags === "number" && (moveFlags & MOVEFLAG_ONTRANSPORT) !== 0) return undefined;
+  const goScale = obj.fields.get("scale")?.value;
+  const selfScale = state.self.fields.get("scale")?.value;
+  if (goScale === undefined || selfScale === undefined) return undefined;
+  const distance = distanceToUnit(state, guid);
+  if (distance === undefined) return undefined;
+  const reach = (GO_USE_DISTANCE[type] ?? GO_USE_DEFAULT_DISTANCE) + WORLD_OBJECT_SIZE * goScale + PLAYER_COMBAT_REACH * selfScale;
+  return distance > reach + GO_USE_SLACK ? { distance: Math.round(distance), reach: Math.round(reach), name: view?.name } : undefined;
 }
 
 /** The `too_far` hint every interaction helper gives, nothing having been sent. */
@@ -2846,11 +2943,14 @@ function openRollsHint(rolls: readonly PendingRoll[], now: number): string {
  * `interact(guid)`: the ack; on a chest, a refusal with the way that works
  * (the opcode would be dropped); on a locked door or button, the key's use
  * when one is carried (`key` names it, or its use's refusal), else a
- * `locked` refusal with what the lock takes. Nothing is sent on a refusal.
+ * `locked` refusal with what the lock takes; `too_far` when the cached
+ * positions put the object past the reach the server measures a use by
+ * (`distance`, in yards). Nothing is sent on a refusal.
  */
 export type InteractResult =
   | (ActionResponse & { readonly key?: number })
   | { readonly ok: false; readonly status: "chest"; readonly hint: string }
+  | { readonly ok: false; readonly status: "too_far"; readonly distance: number; readonly hint: string }
   | ({ readonly ok: false; readonly status: "locked"; readonly hint: string } & LockNeeds)
   | Extract<UseItemResult, { ok: false; status: "cast_failed" | "refused" }>;
 
@@ -5864,7 +5964,7 @@ export class WrathClient {
    * land before the ack); unwatched after the verdict or `moveTo`'s own
    * default wait.
    */
-  private watchAsyncMove(moveId: number, point: MovePoint, epoch: number, origin: number | undefined): void {
+  private watchAsyncMove(moveId: number, point: AimedPoint, epoch: number, origin: number | undefined): void {
     this.events
       .waitFor(
         (e) => isEvent(e, "WB_MOVE_RESULT") && !isDecodeError(e.data) && (e.data as MoveResultData).moveId === moveId,
@@ -5881,7 +5981,7 @@ export class WrathClient {
   }
 
   /** `moveRecipe` for a `moveToAsync` verdict: a ghost's fall also says a ghost takes no fall damage. */
-  private asyncMoveRecipe(status: string, point: MovePoint, data: MoveResultData): string | undefined {
+  private asyncMoveRecipe(status: string, point: AimedPoint, data: MoveResultData): string | undefined {
     const recipe = this.moveRecipe(status, point, data);
     // Only a fall: a climb (dz > 0) and a step underground (surfaceZ)
     // are refused forced or not, so fall damage says nothing about them.
@@ -5898,8 +5998,15 @@ export class WrathClient {
    * character dead (the server's health-0 update precedes the result in the
    * same tick) says so instead of listing the possible causes.
    */
-  private moveRecipe(status: string, point: MovePoint, data: MoveResultData, judged?: DropJudgement): string | undefined {
+  private moveRecipe(status: string, point: AimedPoint, data: MoveResultData, judged?: DropJudgement): string | undefined {
     if (this.movedDied(status)) return MOVE_DIED_HINT;
+    // A point the caller's own object put on another map: the module measured
+    // it against where the character stands on this one, and that distance
+    // means nothing, so the refusal names none.
+    const here = this.state.self.position?.value.map;
+    if (status === "too_far" && point.map !== undefined && here !== undefined && point.map !== here) {
+      return `(${fmtXY(point)}): ${MOVE_REACH_SENTENCE}`;
+    }
     // A shut door: the door named, and neither the flight note nor the
     // unstuck() pointer, which are for a route that does not exist; nor does
     // it open or end a stretch of those refusals.
@@ -6429,30 +6536,47 @@ export class WrathClient {
    * opens one with its key the way it uses any item, `CMSG_USE_ITEM` of the
    * key at it, so with a fitting key carried (bags or keyring) that is what
    * is sent; without one the answer is `locked` with what the lock takes.
+   *
+   * The server ignores a use from out of its reach without a word, so a use
+   * the cached positions put out of it is refused locally as `too_far`,
+   * nothing sent (`gameObjectUseOutOfReach`).
    */
   interact(target: GuidOrUnit): Promise<WithResolved<InteractResult>> {
-    return this.byName(target, "interact(guid)", async (guid) => {
-      if (this.isChest(guid)) {
-        return {
-          ok: false,
-          status: "chest",
-          hint:
-            "this is a chest: the server ignores CMSG_GAMEOBJ_USE on chests (a client opens one by casting its " +
-            "lock's Opening spell at it) — call lootCorpse(guid) instead, which casts, waits for the window and empties it",
-        };
-      }
-      try {
-        return await this.action({ action: "interact", guid });
-      } catch (e) {
-        if (!(e instanceof WrathRequestError && e.code === "locked")) throw e;
-        const lock = lockNeedsOf(e.body);
-        const key = carriedKey(this.state, lock.keys);
-        if (key !== undefined) return this.useKeyAt(key, guid);
-        const hint = lockedHint(this.state, guid, lock);
-        this.noteActionHint("interact", "locked", hint);
-        return { ok: false, status: "locked", ...lock, hint };
-      }
-    });
+    return this.byName(target, "interact(guid)", (guid) => this.useGameObject(guid, true));
+  }
+
+  /**
+   * `interact`'s body. `judgeReach` false sends a use the cache puts out of
+   * reach anyway: `openMailbox` sends it as a client does, and its own reach
+   * is the mail list's, measured by the mailbox's model box.
+   */
+  private async useGameObject(guid: string, judgeReach: boolean): Promise<InteractResult> {
+    if (this.isChest(guid)) {
+      return {
+        ok: false,
+        status: "chest",
+        hint:
+          "this is a chest: the server ignores CMSG_GAMEOBJ_USE on chests (a client opens one by casting its " +
+          "lock's Opening spell at it) — call lootCorpse(guid) instead, which casts, waits for the window and empties it",
+      };
+    }
+    const far = judgeReach ? gameObjectUseOutOfReach(this.state, guid) : undefined;
+    if (far !== undefined) {
+      const hint = tooFarHint(far.name ?? "game object", far.distance, far.reach);
+      this.noteActionHint("interact", "too_far", hint);
+      return { ok: false, status: "too_far", distance: far.distance, hint };
+    }
+    try {
+      return await this.action({ action: "interact", guid });
+    } catch (e) {
+      if (!(e instanceof WrathRequestError && e.code === "locked")) throw e;
+      const lock = lockNeedsOf(e.body);
+      const key = carriedKey(this.state, lock.keys);
+      if (key !== undefined) return this.useKeyAt(key, guid);
+      const hint = lockedHint(this.state, guid, lock);
+      this.noteActionHint("interact", "locked", hint);
+      return { ok: false, status: "locked", ...lock, hint };
+    }
   }
 
   /**
@@ -8425,7 +8549,7 @@ export class WrathClient {
       // answered with SMSG_MAIL_LIST_RESULT when it does. The use is still
       // sent, as a client does, so the server sees the same sequence.
       const sinceSeq = this.events.recent(1)[0]?.seq;
-      await this.interact(id);
+      await this.useGameObject(id, false);
       await this.raw("CMSG_GET_MAIL_LIST", [{ guid: id }]);
       const listed = await this.waitEvent(
         (e) => isEvent(e, "SMSG_MAIL_LIST_RESULT") && !isDecodeError(e.data) && (sinceSeq === undefined || e.seq > sinceSeq),
@@ -12065,6 +12189,7 @@ export const CLIENT_PLUMBING: ReadonlySet<string> = new Set([
   "targetGuid",
   "isChest",
   "useKeyAt",
+  "useGameObject",
   "openChest",
   "emptyLootWindow",
   "useItemVerdict",

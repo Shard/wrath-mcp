@@ -712,8 +712,16 @@ describe("SpellCastResult names", () => {
       51: "moving",
       64: "not_mounted",
       67: "not_ready",
+      // The stance pair and the target's aura state: what a priest's spells
+      // are refused in the Spirit of Redemption's form (68) and on a target
+      // with Weakened Soul (111, `ExcludeTargetAuraSpell`).
+      68: "not_shapeshift",
+      94: "only_shapeshift",
       97: "out_of_range",
       100: "reagents",
+      111: "target_aurastate",
+      137: "target_not_in_instance",
+      172: "custom_error",
       187: "unknown",
     };
     for (const [code, name] of Object.entries(pinned)) expect(spellCastResultName(Number(code))).toBe(name);
