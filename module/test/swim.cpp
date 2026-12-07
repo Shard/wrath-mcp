@@ -113,6 +113,15 @@ static void Plans()
         "never the walk from water to water, nor from a swimmer at the surface");
     p = Swim::Choose({ false, false, true, true });
     Check(p.walk && p.dive, "from dry land to under the surface: the mesh to the point itself (back into a drain), else the dive");
+
+    // A surface swim the mesh refused (Blackfathom's pool, pieces of water
+    // mesh with no link between them): the straight line, and only then.
+    Check(Swim::Across({ true, false, false, true }, true), "a swimmer to water the mesh has no route to swims the line");
+    Check(!Swim::Across({ true, false, false, true }, false), "a surface swim the mesh routes stays the mesh's");
+    Check(!Swim::Across({ true, false, false, false }, true), "never to dry land");
+    Check(!Swim::Across({ false, false, false, true }, true), "never from the shore");
+    Check(!Swim::Across({ true, true, false, true }, true) && !Swim::Across({ true, false, true, true }, true),
+        "under the surface at either end is Choose's");
 }
 
 // Which refusal a move through water answers with: the direct line's when it

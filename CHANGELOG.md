@@ -786,6 +786,16 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Fixed
 
+- A swimmer crosses between pieces of water the mesh does not link. A move
+  between two points in water deep enough to swim, neither under the
+  surface, took the mesh's route alone, and the mesh's water is its surface
+  polygons, which a wall or an arch standing over the water cuts into pieces:
+  in Blackfathom's flooded temple a swimmer 17 yards from the next piece of
+  its pool was refused `path_incomplete`. When the mesh refuses such a move
+  (`path_incomplete` or `target_off_mesh`), the direct leg's own straight
+  line is tried to the surface hold over the point, judged as every swim line
+  is (the server's liquid read and line of sight), and swum when clear; the
+  mesh's refusal stands when it is not. Audited as `move_swim` leg `across`.
 - `unstuck()`'s first answer, and CONTRACTS' Stuck sentence, name the
   graveyard the server assigns to the area or zone the character stands in,
   which may not be the nearest one, where they said the nearest: the core

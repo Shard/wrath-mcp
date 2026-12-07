@@ -719,6 +719,15 @@ the same way with its own last clear sample, and a route between the surfaces
 that fails refuses it as the mesh does, with its own status and fields. The
 audit's `move_swim` names the leg that failed (`failedLeg`, and the mesh's
 `meshStatus`).
+A move whose ends are both at the surface keeps the mesh's route, with one
+exception: when the body swims where it is, the point is in water deep
+enough to swim, and the mesh has no route there (`path_incomplete` or
+`target_off_mesh`: its water polygons are pieces with no link between them,
+a seam where a wall or an arch stands over the water, as in Blackfathom's
+flooded temple), the direct line above is tried to the surface hold over the
+point, judged the same way, and swum when it is clear. When it is not, the
+mesh's refusal stands as it was. The audit's `move_swim` names the leg
+`across`, with the mesh's `meshStatus`.
 The breath timer is the server's, from the body's depth, and its bars reach
 the client as ever (`SMSG_START_MIRROR_TIMER`); the module adds no limit of
 its own. A ghost is swum the same way: the core gives it water walking at
