@@ -4742,8 +4742,8 @@ export interface JumpOptions {
  * move), `stunned`, `rooted`, `swimming`, `on_transport`,
  * `controlling` (the client moves another unit). What ends a jump other than
  * its landing is what the client sees: `interrupted` when the character died
- * before it was reported (a fall into the void under the map, which the
- * server ends with death), `teleported` with `position` when the server put
+ * before the landing was reported (a fall into the void under the map, which
+ * the server ends with death) or of the fall it landed from, `teleported` with `position` when the server put
  * it elsewhere first (a ghost under the map is sent to its graveyard).
  * `unconfirmed`: none of these within the timeout, by default the arc's own
  * time to its landing from the module's ack, or its whole span when the
@@ -4788,6 +4788,10 @@ const JUMP_WAIT_MS = 5_000;
 const JUMP_LANDING_SLACK_MS = 2_000;
 /** A jump the module found no landing for: the module's own bound on an arc (ARC_MAX_MS), within which the server ends a fall into the void. */
 const JUMP_NO_LANDING_WAIT_MS = 30_000;
+/** How high a jump's launch rises over where it left from (PROTOCOL.md, "jump": v²/2g), which the server's fall is charged from. */
+const JUMP_RISE_YARDS = 1.64;
+/** How long after a landing that can hurt the server's charge of the fall (its health update) is waited for. */
+const JUMP_FALL_CHARGE_MS = 1_500;
 
 /** The module's `jump` refusals (409), as `jump` words them. Proposed wording. */
 const JUMP_REFUSALS: Readonly<Record<string, string>> = {
@@ -6407,6 +6411,21 @@ export class WrathClient {
     }
     const landed = ended;
     const d = landed.data as SelfMoveData;
+    // The module reports the landing as it queues MSG_MOVE_FALL_LAND, before
+    // the server charges the fall on its next tick: a landing far enough
+    // down to hurt waits a moment for the server's word on the character.
+    const fell = (d.fromZ ?? d.pos.z) + JUMP_RISE_YARDS - d.pos.z;
+    if (d.opcode !== "MSG_MOVE_START_SWIM" && fell >= FALL_MIN_DAMAGE_DIST && !died()) {
+      await this.waitEvent((e) => e.seq > landed.seq && died(), { timeout: JUMP_FALL_CHARGE_MS, epoch, description: "the server's charge of the jump's fall" }).catch(
+        (e: unknown) => {
+          if (!(e instanceof EventTimeoutError)) throw e;
+        },
+      );
+    }
+    if (died()) {
+      this.noteActionHint("jump", "interrupted", MOVE_DIED_HINT, undefined, BY_DEATH);
+      return { ok: false, status: "interrupted", hint: MOVE_DIED_HINT };
+    }
     return {
       ok: true,
       status: "landed",

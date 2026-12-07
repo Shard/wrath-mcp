@@ -112,6 +112,35 @@ describe("jump", () => {
     await stub.stop();
   });
 
+  test("a landing the fall kills is interrupted: the landing is reported before the server charges the fall", async () => {
+    const stub = voidJump([]);
+    const client = await connect({ baseUrl: stub.baseUrl, token: "t", events: { reconnect: false } });
+    await client.createSession({ character: "Fenwick" });
+    const pending = client.jump({ forward: true });
+    await Bun.sleep(30);
+    // 40 yards down from AT.z: past the fall the server charges.
+    stub.push(selfMove(90, "jump", { ...AT, z: AT.z - 40 }));
+    await Bun.sleep(30);
+    stub.push(JSON.stringify(selfHealth(0, 91)));
+    expect(await pending).toMatchObject({ ok: false, status: "interrupted" });
+    client.close();
+    await stub.stop();
+  });
+
+  test("a landing too short to hurt is landed without waiting on the server", async () => {
+    const stub = voidJump([]);
+    const client = await connect({ baseUrl: stub.baseUrl, token: "t", events: { reconnect: false } });
+    await client.createSession({ character: "Fenwick" });
+    const pending = client.jump();
+    await Bun.sleep(30);
+    const t = Date.now();
+    stub.push(selfMove(90, "jump", { ...AT, z: AT.z - 3 }));
+    expect(await pending).toMatchObject({ ok: true, status: "landed" });
+    expect(Date.now() - t).toBeLessThan(1000);
+    client.close();
+    await stub.stop();
+  });
+
   test("a port before any landing is teleported, with where it put the character", async () => {
     const stub = voidJump([]);
     const client = await connect({ baseUrl: stub.baseUrl, token: "t", events: { reconnect: false } });

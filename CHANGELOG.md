@@ -548,7 +548,9 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
   under the old five), and its whole span (30 seconds) when the module found
   no ground under it, and ends on the character's own death (`interrupted`,
   moveTo's death hint) or a port (`teleported`, with `position`) as well as
-  the landing. A jump off an edge into the void was answered `unconfirmed`
+  the landing; a landing far enough down to hurt waits up to 1.5 seconds for
+  the server's charge of the fall, which follows the landing's report, and
+  is `interrupted` when it kills. A jump off an edge into the void was answered `unconfirmed`
   at five seconds, pointing at a stale position, while the server killed the
   character nine to eleven seconds in.
 - **A cast at a door is answered when it has ended.** `interact` on a locked
