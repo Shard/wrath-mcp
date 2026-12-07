@@ -218,7 +218,7 @@ interface EventBase {
  *   absent for a foreign player.
  * - `health`: a creature of rank 1 or above in view, its health in whole
  *   percent, at each change (`events-recorder.ts`, `pollHealth`). Never a
- *   player, a pet, or a unit anyone owns or charms.
+ *   player, a pet, or a unit a player owns or charms.
  */
 export type EventRow =
   | ({ kind: "key"; state: EventsState } & EventBase)

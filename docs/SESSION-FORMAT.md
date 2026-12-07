@@ -255,7 +255,7 @@ behind it.
 | `group` | `event` (`joined`, `changed`, `left`), `groupGuid?`, `leaderGuid?`, `members`, `foreign`, `count` | The party list changed. `count` includes the character and is 0 on `left`. |
 | `instance` | `event` (`entered`, `left`), `map`, `instanceType`, `from` | A map transfer whose instance type changed. |
 | `kill` | `killerGuid?`, `victimGuid`, `entry?`, `rank?`, `self`, `member` | A party kill log line for a victim of rank 1 or above. Never a player victim. |
-| `health` | `guid`, `entry`, `hpPct` | A creature of rank 1 or above in view, its health in whole percent, at each change. Never a player, a pet, or a unit anyone owns or charms. |
+| `health` | `guid`, `entry`, `hpPct` | A creature of rank 1 or above in view, its health in whole percent, at each change. Never a player, a pet, or a unit a player owns or charms. |
 
 "Once per recorder" means once per process that records: a restarted child or
 a resumed session states its baseline again, with a `key` row before it, so a

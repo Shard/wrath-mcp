@@ -32,7 +32,7 @@
  */
 
 import type { EventStream, StateCache } from "@wrathbench/sdk";
-import { creatureEntryOfGuid, emptyEventsState, type EventRow, type EventsState } from "./format";
+import { creatureEntryOfGuid, emptyEventsState, isPlayerGuid, type EventRow, type EventsState } from "./format";
 import { PartyWatcher } from "./party-watch";
 import { DeathWatcher, FlightWatcher } from "./watchers";
 
@@ -40,6 +40,12 @@ import { DeathWatcher, FlightWatcher } from "./watchers";
 export const EVENTS_POLL_MS = 1_000;
 /** Rows held for the host before the oldest are dropped. */
 export const EVENTS_BUFFER_CAP = 1024;
+/**
+ * `health` rows held apart, before the oldest of them are dropped: a raid's
+ * trash pull writes dozens a second, and a host that stopped draining must
+ * lose readings, never a kill or a death to make room for one.
+ */
+export const HEALTH_BUFFER_CAP = 2048;
 /** `TRADE_STATUS_TRADE_COMPLETE`. */
 const TRADE_STATUS_COMPLETE = 8;
 
@@ -53,6 +59,7 @@ export interface EventsRecorderOptions extends EventsSource {
   now?: () => number;
   pollMs?: number;
   cap?: number;
+  healthCap?: number;
 }
 
 export interface EventsDrain {
@@ -68,6 +75,9 @@ export class EventsRecorder {
   private readonly cap: number;
 
   private readonly rows: EventRow[] = [];
+  /** The `health` rows, in a buffer of their own (`HEALTH_BUFFER_CAP`). */
+  private readonly healthRows: EventRow[] = [];
+  private readonly healthCap: number;
   private dropped = 0;
   private timer: ReturnType<typeof setInterval> | undefined;
   private unsubscribe: (() => void) | undefined;
@@ -96,6 +106,7 @@ export class EventsRecorder {
     this.now = o.now ?? Date.now;
     this.pollMs = o.pollMs ?? EVENTS_POLL_MS;
     this.cap = o.cap ?? EVENTS_BUFFER_CAP;
+    this.healthCap = o.healthCap ?? HEALTH_BUFFER_CAP;
     this.death = new DeathWatcher(this.state, (s) => {
       const { kind, ts, seq, ...rest } = s;
       this.push({ ts, seq, kind, ...rest } as EventRow);
@@ -145,11 +156,20 @@ export class EventsRecorder {
     this.unsubscribe = undefined;
   }
 
+  /** Everything latched since the last drain, the readings after the rest; a reader sorts the stream by `ts`. */
   drain(): EventsDrain {
-    const rows = this.rows.splice(0, this.rows.length);
+    const rows = [...this.rows.splice(0, this.rows.length), ...this.healthRows.splice(0, this.healthRows.length)];
     const dropped = this.dropped;
     this.dropped = 0;
     return { rows, dropped };
+  }
+
+  private pushHealth(row: EventRow): void {
+    this.healthRows.push(row);
+    if (this.healthRows.length > this.healthCap) {
+      this.healthRows.splice(0, this.healthRows.length - this.healthCap);
+      this.dropped++;
+    }
   }
 
   private push(row: EventRow): void {
@@ -226,9 +246,9 @@ export class EventsRecorder {
    * update. A creature's first reading is written only when it is hurt and
    * alive: one at full health, or a corpse, is no news, and a city's elite
    * guards would otherwise each write a row whenever they came into view.
-   * Never a player, a pet, or a unit anyone owns or charms (a player's charm
-   * or summon included), and never one whose rank the creature query has not
-   * answered. A creature that left view is forgotten, so coming back is a
+   * Never a player, a pet, or a unit a player owns or charms (one a creature
+   * summoned is written: a boss can be one), and never one whose rank the
+   * creature query has not answered. A creature that left view is forgotten, so coming back is a
    * first reading again.
    */
   private pollHealth(): void {
@@ -240,7 +260,7 @@ export class EventsRecorder {
       const last = this.health.get(obj.guid);
       this.health.set(obj.guid, r.hpPct);
       if (last === r.hpPct || (last === undefined && (r.hpPct === 0 || r.hpPct === 100))) continue;
-      this.push({ ts: r.ts, kind: "health", guid: obj.guid, entry: r.entry, hpPct: r.hpPct });
+      this.pushHealth({ ts: r.ts, kind: "health", guid: obj.guid, entry: r.entry, hpPct: r.hpPct });
     }
     for (const guid of [...this.health.keys()]) if (!seen.has(guid)) this.health.delete(guid);
   }
@@ -345,7 +365,7 @@ type CacheObject = StateCache["nearby"] extends ReadonlyMap<string, infer O> ? O
 /**
  * A creature's health as `pollHealth` writes it, or null for a unit it does
  * not watch: a creature or vehicle by its guid (never a player or a pet),
- * that nobody owns or charms, whose rank the creature query answered as 1 or
+ * that no player owns or charms, whose rank the creature query answered as 1 or
  * above, with both health fields read. Whole percent, rounded; 0 only when
  * the creature is dead, so one alive at a sliver reads 1.
  */
@@ -354,7 +374,7 @@ export function creatureHealth(obj: CacheObject, rankOf: (entry: number) => numb
   if (type !== undefined && type !== "unit") return null;
   const packed = creatureEntryOfGuid(obj.guid);
   if (packed === undefined) return null;
-  if (obj.ownerGuid?.value !== undefined || (obj.charmedByGuid?.value !== undefined && obj.charmedByGuid.value !== "0")) return null;
+  for (const g of [obj.ownerGuid?.value, obj.charmedByGuid?.value]) if (g !== undefined && isPlayerGuid(g)) return null;
   const entry = obj.entry?.value ?? packed;
   const rank = rankOf(entry);
   if (rank === undefined || rank < 1) return null;

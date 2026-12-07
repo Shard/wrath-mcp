@@ -40,7 +40,7 @@ const T0 = 1_760_000_000_000;
 const ZONE = 9101;
 const AREA = 9111;
 
-function rig(opts: { cap?: number } = {}) {
+function rig(opts: { cap?: number; healthCap?: number } = {}) {
   const events = new EventStream({ url: "ws://worldserver:8086/events", token: "t", reconnect: false });
   const state = new StateCache({ seed: { guid: "7", name: "Fenwick" } });
   // The client's own order: the cache folds first, the recorder (subscribed
@@ -51,7 +51,7 @@ function rig(opts: { cap?: number } = {}) {
     state.apply(e);
   });
   let clock = T0;
-  const rec = new EventsRecorder({ state, events, now: () => clock, pollMs: 60_000, ...(opts.cap !== undefined ? { cap: opts.cap } : {}) });
+  const rec = new EventsRecorder({ state, events, now: () => clock, pollMs: 60_000, ...(opts.cap !== undefined ? { cap: opts.cap } : {}), ...(opts.healthCap !== undefined ? { healthCap: opts.healthCap } : {}) });
   let seq = 1;
   let ts = T0;
   /** One frame; `at` moves the stream's clock (and the test's, which never runs behind it). */
@@ -481,6 +481,7 @@ describe("events recorder: creature health", () => {
   const UNASKED = unitGuid(90642, 0x54);
   const PET = unitGuid(90643, 0x55, 0xf140);
   const THRALL = unitGuid(90644, 0x56);
+  const SUMMONED = unitGuid(90644, 0x57);
   /** A rig in the world with three creature templates answered: a boss (rank 3), an elite (1) and a critter (0). */
   const world = () => {
     const r = rig();
@@ -557,6 +558,37 @@ describe("events recorder: creature health", () => {
     values(THRALL, { health: 5 }, T0 + 2_000);
     r.rec.poll();
     expect(health(r.rows())).toEqual([]);
+    r.rec.stop();
+  });
+
+  test("a creature another creature summoned is written: only a player's summon or charm is not", () => {
+    const { r, create } = world();
+    r.rec.start();
+    r.rows();
+    create(SUMMONED, { entry: 90644, health: 30, maxHealth: 40, summonedByGuid: BOSS }, T0 + 1_000);
+    r.rec.poll();
+    expect(health(r.rows())).toEqual([{ ts: T0 + 1_000, kind: "health", guid: SUMMONED, entry: 90644, hpPct: 75 }]);
+    r.rec.stop();
+  });
+
+  test("readings have a buffer of their own: past its cap the oldest readings go, never a kill", () => {
+    const r = rig({ cap: 4, healthCap: 3 });
+    r.enter({}, T0 + 100);
+    r.feed("SMSG_CREATURE_QUERY_RESPONSE", 0x61, { entry: 90640, found: true, name: "Invented", subname: "", type: 2, rank: 1 }, T0 + 200);
+    r.rec.start();
+    r.rows();
+    const values = (guid: string, fields: Record<string, unknown>, at: number) =>
+      r.feed("SMSG_UPDATE_OBJECT", 0xa9, { blocks: 1, objects: [{ update: "values", guid, fields }] }, at);
+    r.feed("SMSG_UPDATE_OBJECT", 0xa9, { blocks: 1, objects: [{ update: "create", guid: ADD, objectType: "unit", pos: { x: 1, y: 2, z: 3, o: 0 }, fields: { entry: 90640, health: 99, maxHealth: 100 } }] }, T0 + 300);
+    for (let i = 1; i <= 6; i++) {
+      values(ADD, { health: 99 - i }, T0 + 1_000 * i);
+      r.rec.poll();
+    }
+    const kill = r.feed("SMSG_PARTYKILLLOG", 0x1f5, { killerGuid: "7", victimGuid: ADD }, T0 + 7_000);
+    const d = r.rec.drain();
+    expect(d.rows.filter((x) => x.kind === "kill")).toEqual([{ ts: kill.ts, seq: kill.seq, kind: "kill", killerGuid: "7", victimGuid: ADD, entry: 90640, rank: 1, self: true, member: true }]);
+    expect(d.rows.filter((x) => x.kind === "health").map((x) => (x as { hpPct: number }).hpPct)).toEqual([95, 94, 93]);
+    expect(d.dropped).toBe(3);
     r.rec.stop();
   });
 
