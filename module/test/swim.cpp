@@ -224,6 +224,65 @@ static void Lines()
     Check(l.clear && calls == 1 && Near(l.reached.x, 0.5f), "a short line judges its end");
 }
 
+// A swim across a pool with a slab lying on it, its lip in the water: the
+// shape of Blackfathom's flooded temple. The surface is at z 20 over a bed
+// at 14.75 on the near side and 11 on the far side; the slab stands across
+// x in [10, 12] from over the water down to z 19, so a body's middle (a yard
+// over its feet) passes under it only with its feet under z 18.
+static void Crossings()
+{
+    Swim::Liquid const nearSide{ true, 20.0f, 14.75f };
+    Swim::Liquid const farSide{ true, 20.0f, 11.0f };
+    float const hold = Swim::HoldZ(nearSide, HEIGHT);
+    Check(Near(Swim::UnderZ(nearSide, farSide, HEIGHT), 16.6f), "under is midway between the hold and the higher bed");
+    Check(Near(Swim::UnderZ(farSide, nearSide, HEIGHT), 16.6f), "whichever end the body is at");
+    Check(Near(Swim::UnderZ(LAKE, LAKE, HEIGHT), 15.45f), "never deeper under the hold than a body's height and a yard");
+    Check(Near(Swim::UnderZ(DRAIN, DRAIN, HEIGHT), 15.45f), "nor over a hole in the terrain");
+    Check(Near(Swim::UnderZ(SHALLOWS, LAKE, HEIGHT), 18.45f), "and not under the hold where the water has no room");
+
+    int lines = 0;
+    auto pool = [&](bool slab) {
+        return [&lines, slab, nearSide, farSide](WbVec const& from, WbVec const& to) {
+            ++lines;
+            float const len = std::sqrt((to.x - from.x) * (to.x - from.x) + (to.z - from.z) * (to.z - from.z));
+            return Swim::Walk(from, to, uint32_t(std::ceil(len / Swim::SAMPLE_YARDS)), [&](WbVec const& clear, WbVec const& at) {
+                if (!Swim::Swims(at.x < 11.0f ? nearSide : farSide, at.z, HEIGHT))
+                    return false;
+                bool const crosses = (clear.x < 10.0f && at.x > 10.0f) || (clear.x > 12.0f && at.x < 12.0f)
+                    || (at.x >= 10.0f && at.x <= 12.0f);
+                return !(slab && crosses && std::max(clear.z, at.z) + HEIGHT * 0.5f >= 19.0f);
+            });
+        };
+    };
+    WbVec const from{ 0, 0, hold }, to{ 20, 0, hold };
+
+    Swim::Crossing c = Swim::Cross(from, to, Swim::UnderZ(nearSide, farSide, HEIGHT), pool(false));
+    Check(c.clear && !c.under && lines == 1, "open water is crossed on the straight line, and nothing else is judged");
+
+    lines = 0;
+    c = Swim::Cross(from, to, Swim::UnderZ(nearSide, farSide, HEIGHT), pool(true));
+    Check(c.clear && c.under && lines == 4, "a slab across the surface line is swum under: down, across, up");
+    Check(Near(c.down.x, 0.0f) && Near(c.down.z, 16.6f) && Near(c.over.x, 20.0f) && Near(c.over.z, 16.6f),
+        "straight down where the body is, and up under the point");
+    Check(!c.line.clear && Near(c.line.reached.x, 8.0f), "the surface line's own verdict is kept");
+
+    c = Swim::Cross(to, from, Swim::UnderZ(farSide, nearSide, HEIGHT), pool(true));
+    Check(c.clear && c.under, "and back the same way");
+
+    // A slab down to the bed: no leg under it either, and the refusal is the surface line's.
+    auto wall = [&](WbVec const& a, WbVec const& b) {
+        return Swim::Walk(a, b, 5, [&](WbVec const& clear, WbVec const& at) { return !(clear.x < 10.0f && at.x > 10.0f); });
+    };
+    c = Swim::Cross(from, to, Swim::UnderZ(nearSide, farSide, HEIGHT), wall);
+    Check(!c.clear && !c.under && Near(c.line.reached.x, 8.0f) && Near(c.line.reached.z, hold),
+        "a wall to the bed refuses the swim with the surface line's last clear point");
+
+    // No room under the hold: only the line is judged.
+    lines = 0;
+    c = Swim::Cross(from, to, hold, pool(true));
+    Check(!c.clear && lines == 1, "with no depth to go under at, the surface line's refusal stands");
+}
+
 int main()
 {
     Depths();
@@ -232,6 +291,7 @@ int main()
     Answers();
     Surfaces();
     Lines();
+    Crossings();
     if (failures == 0)
         std::printf("ok\n");
     return failures;

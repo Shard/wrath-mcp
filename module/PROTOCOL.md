@@ -723,11 +723,21 @@ A move whose ends are both at the surface keeps the mesh's route, with one
 exception: when the body swims where it is, the point is in water deep
 enough to swim, and the mesh has no route there (`path_incomplete` or
 `target_off_mesh`: its water polygons are pieces with no link between them,
-a seam where a wall or an arch stands over the water, as in Blackfathom's
-flooded temple), the direct line above is tried to the surface hold over the
-point, judged the same way, and swum when it is clear. When it is not, the
-mesh's refusal stands as it was. The audit's `move_swim` names the leg
-`across`, with the mesh's `meshStatus`.
+a seam where a wall, an arch or a slab stands over the water, as in
+Blackfathom's flooded temple; or the point's piece is a closed island and
+the walk would end at the reachable mesh nearest it, `arrived` below), the
+direct line above is tried to the surface hold over the point, judged the
+same way, and swum when it is clear. When something stands across that line
+the body goes under it, as a client's swimmer does: straight down where it
+is, across, and straight up under the point, three lines judged the same
+way, at a depth midway between the lower surface hold and the higher bed of
+the two ends (never more than the collision height and 1y under the hold).
+In that temple the slab's lip hangs into the pool: the line at the hold ends
+against it at mid-body, and the same line half a yard lower is open water.
+When no swim is clear the mesh's answer stands as it was. The audit's
+`move_swim` names the leg `across`, with the mesh's `meshStatus`
+(`end_reachable` for a walk that would have ended short) and, swum under,
+`underZ`.
 The breath timer is the server's, from the body's depth, and its bars reach
 the client as ever (`SMSG_START_MIRROR_TIMER`); the module adds no limit of
 its own. A ghost is swum the same way: the core gives it water walking at
@@ -2016,7 +2026,9 @@ at the top of this document.
   inside the trigger. With nothing reachable within 7y the move answers
   `path_incomplete`, as for any route the mesh does not have. The audit
   log records it as `op: "move_end_reachable"` (`islandPolys`, `walked`,
-  `from`, `to`).
+  `from`, `to`). A swimmer whose request is in water deep enough to swim
+  swims to the request itself instead, when a swim across is clear (move_to,
+  "Under the surface").
 - `too_far` — destination beyond the single-move cap (~250yd straight-line
   in x and y; on a flown leg, 250yd up or down as well);
   issue intermediate `move_to`s.

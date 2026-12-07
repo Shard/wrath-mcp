@@ -2665,16 +2665,23 @@ namespace WrathBench
         });
     }
 
-    // A surface swim the mesh refused (Swim::Across): the direct leg's own
-    // straight line, from where the body is to the surface hold over the
-    // point, judged as PlanSwim judges every line. `out` becomes the line
-    // when it is clear; otherwise the mesh's refusal in `out` stands. True
-    // when the line was tried, for the move_swim audit row (leg `across`).
-    // The character's own walk only.
+    // A surface swim the mesh has no route for (Swim::Across): it refused
+    // the move, or ended the walk at the nearest mesh the start reaches
+    // because the point's own piece is a closed island (ResolvePathAt, "the
+    // end the start can reach"), which for a point in the water is a stop
+    // short of water the body could swim to. The swim across instead
+    // (Swim::Cross): the direct leg's own straight line, from where the body
+    // is to the surface hold over the point, or under what stands across
+    // that line, each leg judged as PlanSwim judges every line. `out` becomes
+    // the swim when it is clear; otherwise the mesh's answer in `out`
+    // stands. True when the swim was tried, for the move_swim audit row (leg
+    // `across`). The character's own walk only.
     bool Manager::SwimAcross(Unit* mover, float x, float y, float z, PathResolve& out, Json::Writer& a)
     {
-        if (!out.status || out.hasDoor || out.swim
-            || (std::strcmp(out.status, "path_incomplete") != 0 && std::strcmp(out.status, "target_off_mesh") != 0))
+        bool const refused = out.status && !out.hasDoor && !out.swim
+            && (std::strcmp(out.status, "path_incomplete") == 0 || std::strcmp(out.status, "target_off_mesh") == 0);
+        bool const endMoved = !out.status && out.hasEndReachable;
+        if (!refused && !endMoved)
             return false;
         float const height = mover->GetCollisionHeight();
         WbVec const start{ mover->GetPositionX(), mover->GetPositionY(), mover->GetPositionZ() };
@@ -2688,18 +2695,28 @@ namespace WrathBench
         if (!Swim::Across(f, true))
             return false;
         WbVec const to{ x, y, std::min(z, Swim::HoldZ(atTarget, height)) };
-        Swim::Line const line = PlanSwim(mover, start, to);
-        a.Add("leg", "across").Add("meshStatus", out.status).Add("judged", line.judged)
-            .Add("outcome", line.clear ? "ok" : "refused");
-        if (!line.clear)
+        Swim::Crossing const c = Swim::Cross(start, to, Swim::UnderZ(atStart, atTarget, height),
+            [&](WbVec const& from, WbVec const& end) { return PlanSwim(mover, from, end); });
+        a.Add("leg", "across").Add("meshStatus", out.status ? out.status : "end_reachable").Add("judged", c.judged)
+            .Add("outcome", c.clear ? "ok" : "refused");
+        if (!c.clear)
         {
-            a.Raw("reached", Json::Writer().Add("x", (double)line.reached.x).Add("y", (double)line.reached.y)
-                .Add("z", (double)line.reached.z).Str());
+            a.Raw("reached", Json::Writer().Add("x", (double)c.line.reached.x).Add("y", (double)c.line.reached.y)
+                .Add("z", (double)c.line.reached.z).Str());
             return true;
         }
         out = PathResolve{};
-        out.points = { start, to };
-        out.swimSegs = { 1 };
+        if (c.under)
+        {
+            a.Add("underZ", (double)c.down.z);
+            out.points = { start, c.down, c.over, to };
+            out.swimSegs = { 1, 1, 1 };
+        }
+        else
+        {
+            out.points = { start, to };
+            out.swimSegs = { 1 };
+        }
         return true;
     }
 

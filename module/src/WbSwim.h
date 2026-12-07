@@ -252,13 +252,14 @@ namespace WrathBench
         // A surface swim the mesh refused: the body swims where it is and
         // the point is in water deep enough to swim, neither under the
         // surface (Choose gives it the mesh's route), and the mesh has no
-        // route there (`meshRefused`: its water is pieces with no link between
-        // them, a seam where a wall or an arch stands over the water). Then
-        // the same straight line the direct leg swims, from where the body is
-        // to the surface hold over the point, judged the same way; the mesh's
-        // refusal stands when the line is not clear. Blackfathom's flooded
-        // temple: a swimmer 17 yards from the next piece of its pool was
-        // refused the route its own water had.
+        // route to the point (`meshRefused`: its water is pieces with no link
+        // between them, so it refuses the move, or, when the point's piece is
+        // a closed island, ends the walk at the nearest mesh the start
+        // reaches instead). Then the body swims across (Cross), from where it
+        // is to the surface hold over the point; the mesh's answer stands
+        // when no line is clear. Blackfathom's flooded temple: a swimmer 17
+        // yards from the next piece of its pool was refused the route its own
+        // water had.
         inline bool Across(Facts const& f, bool meshRefused)
         {
             return meshRefused && f.startSwims && f.targetSwims && !f.startBelow && !f.targetBelow;
@@ -320,6 +321,68 @@ namespace WrathBench
             }
             line.reached = to;
             return line;
+        }
+
+        // The depth a crossing goes under at when something stands across
+        // its surface line (Cross): midway between the lower of the two
+        // surface holds and the higher of the two beds, as clear of what
+        // hangs into the water as of what rises from its floor, and never
+        // deeper under the hold than a body's height and BELOW_MARGIN. Not
+        // under the hold at all where the water has no room under it.
+        inline float UnderZ(Liquid const& a, Liquid const& b, float height)
+        {
+            float const hold = std::min(HoldZ(a, height), HoldZ(b, height));
+            float const room = std::max(hold - std::max(a.bed, b.bed), 0.0f);
+            return hold - std::min(room * 0.5f, height + BELOW_MARGIN);
+        }
+
+        // A swim across between two points at the surface, as a client's
+        // swimmer makes it: the straight line (`line`, its verdict) when it
+        // is clear; else under what stands across it, straight down where
+        // the body is to `underZ` (`down`), across at that depth to under
+        // the point (`over`), and straight up to it, every leg judged by
+        // `plan(from, to)` as the line was. Blackfathom's flooded temple: a
+        // slab lies on its pool with its lip in the water, where the line at
+        // the surface hold ends against it at mid-body and the same line
+        // half a yard lower is open water. Not clear when a leg is not, or
+        // when `underZ` is not under both ends; `line` is then the surface
+        // line's refusal, the one aimed at the point from where the body is.
+        struct Crossing
+        {
+            bool clear{false};
+            bool under{false};
+            WbVec down{};
+            WbVec over{};
+            Line line{};
+            uint32_t judged{0};
+        };
+
+        template <class Plan>
+        Crossing Cross(WbVec const& from, WbVec const& to, float underZ, Plan&& plan)
+        {
+            Crossing c;
+            c.line = plan(from, to);
+            c.judged = c.line.judged;
+            if (c.line.clear)
+            {
+                c.clear = true;
+                return c;
+            }
+            if (!(underZ < std::min(from.z, to.z)))
+                return c;
+            c.down = { from.x, from.y, underZ };
+            c.over = { to.x, to.y, underZ };
+            WbVec const legs[4] = { from, c.down, c.over, to };
+            for (int i = 0; i < 3; ++i)
+            {
+                Line const leg = plan(legs[i], legs[i + 1]);
+                c.judged += leg.judged;
+                if (!leg.clear)
+                    return c;
+            }
+            c.clear = true;
+            c.under = true;
+            return c;
         }
     }
 }
