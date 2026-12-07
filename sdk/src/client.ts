@@ -5153,7 +5153,9 @@ function spiritHealerSilence(distance: number | undefined, timeout: number): str
  * 183, granted to all races and classes); it may be cast while dead, takes
  * 10 s, is interrupted by moving, cannot be cast in combat, and has a
  * 5-minute cooldown. Its effect (`Spell::EffectStuck`) releases a body,
- * moves a ghost to the graveyard nearest it, and for the living uses the
+ * moves a ghost to the graveyard the server assigns to the area or zone it
+ * stands in (the nearest of the graveyards linked to it, not of the world's:
+ * GameGraveyard's GetClosestGraveyard), and for the living uses the
  * Hearthstone, or without a ready one moves the character up to 5 yards.
  */
 const STUCK_SPELL = 7355;
@@ -5198,11 +5200,13 @@ function unstuckConfirmText(state: StateCache, corpse: boolean): string {
     "interrupts and combat refuses, with a 5-minute cooldown. ";
   let effect: string;
   if (corpse) {
-    effect = "You are dead and not released: it releases your spirit, as repop() does, to the graveyard nearest you. ";
+    effect =
+      "You are dead and not released: it releases your spirit, as repop() does, to the graveyard the server " +
+      "assigns to the area or zone you stand in, which may not be the nearest one. ";
   } else if (state.self.ghost?.value === true) {
     effect =
-      "You are a ghost: the server moves you to the graveyard nearest where you stand now, which can be the one " +
-      "you were released at; your corpse stays where it is. ";
+      "You are a ghost: the server moves you to the graveyard it assigns to the area or zone you stand in, which " +
+      "may not be the nearest one and can be the one you were released at; your corpse stays where it is. ";
   } else {
     const home = state.self.bindPoint?.value.area.name;
     const hearth = state.bag().items.some((i) => i.itemId === HEARTHSTONE_ITEM);

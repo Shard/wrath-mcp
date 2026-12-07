@@ -786,6 +786,12 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Fixed
 
+- `unstuck()`'s first answer, and CONTRACTS' Stuck sentence, name the
+  graveyard the server assigns to the area or zone the character stands in,
+  which may not be the nearest one, where they said the nearest: the core
+  takes the nearest of the graveyards linked to the area, then the zone
+  (`GetClosestGraveyard`), so ghosts a few yards apart across a zone line
+  were sent to graveyards 1,300 yards apart.
 - An arrival swum at the surface carries no `meshZ`, and `moveTo`'s `meshZ`
   hint reads "ended N yards below" off where the character ended. A swimmer
   held at z -18.1 over a flooded temple's bed at -22.6, asked for -19.5, was

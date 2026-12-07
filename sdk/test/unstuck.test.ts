@@ -102,15 +102,15 @@ describe("unstuck: the first call sends nothing and says what will happen", () =
     await stub.stop();
   });
 
-  test("a ghost: the graveyard nearest where it stands", async () => {
+  test("a ghost: the graveyard the server assigns to where it stands", async () => {
     const stub = startStub({ onConnect: () => world([ghostFlags(20)]) });
     const client = await inWorld(stub);
     await folded(client, "SMSG_UPDATE_OBJECT", 20);
     const r = await client.unstuck();
     expect(r.status).toBe("confirm");
     expect((r as { hint: string }).hint).toContain(
-      "You are a ghost: the server moves you to the graveyard nearest where you stand now, which can be the one " +
-        "you were released at; your corpse stays where it is.",
+      "You are a ghost: the server moves you to the graveyard it assigns to the area or zone you stand in, which " +
+        "may not be the nearest one and can be the one you were released at; your corpse stays where it is.",
     );
     await Bun.sleep(20);
     expect(casts(stub)).toEqual([]);
@@ -179,7 +179,8 @@ describe("unstuck: the second call within the window casts Stuck as the client d
     await folded(client, "SMSG_UPDATE_OBJECT", 20);
     const first = await client.unstuck();
     expect((first as { hint: string }).hint).toContain(
-      "You are dead and not released: it releases your spirit, as repop() does, to the graveyard nearest you.",
+      "You are dead and not released: it releases your spirit, as repop() does, to the graveyard the server " +
+        "assigns to the area or zone you stand in, which may not be the nearest one.",
     );
     const pending = client.unstuck({ timeout: 3000 });
     await untilAction(stub, "cast_spell");
