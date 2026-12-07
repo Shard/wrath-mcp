@@ -70,6 +70,16 @@ namespace WrathBench
             return !force || dz > 0.0f || buried;
         }
 
+        // The verdict a refused ledge of signed height `dz` is answered with:
+        // a step down is a `drop`, the ledge `force` walks off; a step up is
+        // a route the client cannot walk, `path_incomplete` (still with `dz`,
+        // so the caller can tell the climb), since `force` never applies to
+        // it and a status naming a fall misread it (PROTOCOL.md, `drop`).
+        inline char const* LedgeVerdict(float dz)
+        {
+            return dz > 0.0f ? "path_incomplete" : "drop";
+        }
+
         // The end of a walked route. The core's path keeps the z the request
         // asked for at its last point and settles it the way it settles every
         // point (NormalizePath: Map::GetHeight looking down from 2y over it),
@@ -169,11 +179,16 @@ namespace WrathBench
         // A walk that ends more than this far from the z the request asked
         // for reports where it ended as `meshZ` (PROTOCOL.md, `arrived`): the
         // request's z was off, and the caller should quote `meshZ` next time.
+        // Not an end swum at the surface (`swum`: the route's last point lifted
+        // onto the water): the body ends in the water over that z, which is
+        // the bed under it, not ground it stands on (a swimmer at z -18.1 over
+        // Blackfathom's flooded temple was told the ground was at -22.6 and
+        // that it had ended on a level below).
         inline constexpr float MESH_Z_REPORT = 1.0f;
 
-        inline bool ReportsMeshZ(float endZ, float reqZ)
+        inline bool ReportsMeshZ(float endZ, float reqZ, bool swum = false)
         {
-            return std::fabs(endZ - reqZ) > MESH_Z_REPORT;
+            return !swum && std::fabs(endZ - reqZ) > MESH_Z_REPORT;
         }
     }
 }

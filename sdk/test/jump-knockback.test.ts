@@ -10,7 +10,7 @@ import { describe, expect, test } from "bun:test";
 import { connect } from "../src/client";
 import { MOVE_STATUSES, parseEventFrame, type GameEvent } from "../src/protocol";
 import { StateCache } from "../src/state";
-import { frames, loginSequence, SELF_GUID } from "./fixtures";
+import { frames, loginSequence, SELF_GUID, selfCreate, selfHealth, teleportAck } from "./fixtures";
 import { startStub } from "./server";
 
 const TS = 1_700_000_000_000;
@@ -80,6 +80,79 @@ describe("jump", () => {
     const { client, done } = await session();
     expect(await client.jump({ timeout: 50 })).toMatchObject({ ok: false, status: "unconfirmed" });
     await done();
+  });
+
+  // A jump off an edge with no ground under its arc (Maraudon, Blackfathom):
+  // the module acks with no etaMs, its heartbeats fall past the map's floor
+  // and the server kills the character 9-11s in, long after the old fixed 5s
+  // wait had answered unconfirmed and pointed at a stale position.
+  const voidJump = (frames_: readonly unknown[]) => {
+    const stub = startStub({
+      onConnect: () => frames([...loginSequence, selfCreate, ...frames_]),
+      routes: { action: () => new Response(JSON.stringify({ ok: true, action: "jump" }), { headers: { "content-type": "application/json" } }) },
+    });
+    return stub;
+  };
+
+  test("a death before any landing is interrupted, in moveTo's words, and tallied as a death", async () => {
+    const stub = voidJump([]);
+    const client = await connect({ baseUrl: stub.baseUrl, token: "t", events: { reconnect: false } });
+    await client.createSession({ character: "Fenwick" });
+    const pending = client.jump({ forward: true });
+    await Bun.sleep(30);
+    stub.push(JSON.stringify(selfHealth(0, 90)));
+    const r = await pending;
+    expect(r).toEqual({
+      ok: false,
+      status: "interrupted",
+      hint: "the move stopped because the character died. A corpse cannot move: sdk.repop() releases the spirit, and a ghost can walk.",
+    });
+    expect(client.drainActionHints()).toMatchObject([{ action: "jump", status: "interrupted", nonFault: "death" }]);
+    client.close();
+    await stub.stop();
+  });
+
+  test("a landing the fall kills is interrupted: the landing is reported before the server charges the fall", async () => {
+    const stub = voidJump([]);
+    const client = await connect({ baseUrl: stub.baseUrl, token: "t", events: { reconnect: false } });
+    await client.createSession({ character: "Fenwick" });
+    const pending = client.jump({ forward: true });
+    await Bun.sleep(30);
+    // 40 yards down from AT.z: past the fall the server charges.
+    stub.push(selfMove(90, "jump", { ...AT, z: AT.z - 40 }));
+    await Bun.sleep(30);
+    stub.push(JSON.stringify(selfHealth(0, 91)));
+    expect(await pending).toMatchObject({ ok: false, status: "interrupted" });
+    client.close();
+    await stub.stop();
+  });
+
+  test("a landing too short to hurt is landed without waiting on the server", async () => {
+    const stub = voidJump([]);
+    const client = await connect({ baseUrl: stub.baseUrl, token: "t", events: { reconnect: false } });
+    await client.createSession({ character: "Fenwick" });
+    const pending = client.jump();
+    await Bun.sleep(30);
+    const t = Date.now();
+    stub.push(selfMove(90, "jump", { ...AT, z: AT.z - 3 }));
+    expect(await pending).toMatchObject({ ok: true, status: "landed" });
+    expect(Date.now() - t).toBeLessThan(1000);
+    client.close();
+    await stub.stop();
+  });
+
+  test("a port before any landing is teleported, with where it put the character", async () => {
+    const stub = voidJump([]);
+    const client = await connect({ baseUrl: stub.baseUrl, token: "t", events: { reconnect: false } });
+    await client.createSession({ character: "Fenwick" });
+    const pending = client.jump({ forward: true });
+    await Bun.sleep(30);
+    stub.push(JSON.stringify(teleportAck(90)));
+    const r = await pending;
+    expect(r).toMatchObject({ ok: false, status: "teleported", position: { x: -8833.4, y: 625.9, z: 93.9 } });
+    expect(r.ok ? "" : r.hint).toBe("a teleport took the character to (-8833.4, 625.9); state.self.position already reflects it.");
+    client.close();
+    await stub.stop();
   });
 });
 

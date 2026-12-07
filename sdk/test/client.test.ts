@@ -1051,15 +1051,16 @@ describe("client: movement", () => {
       const client = await connect({ baseUrl: stub.baseUrl, token: "t", events: { reconnect: false } });
       await client.createSession({ character: "Fenwick" });
       const p = client.moveTo({ x: 10, y: 20, z: 5.7 }, { timeout: 2000 });
-      stub.push(JSON.stringify(dropAt(1, 30, 5)));
+      // A climb is answered path_incomplete with its positive dz, never drop.
+      stub.push(JSON.stringify(dropAt(1, 30, 5, { status: "path_incomplete" })));
       const r = await p;
       expect(r.ok).toBe(false);
-      expect(r.status).toBe("drop");
+      expect(r.status).toBe("path_incomplete");
       expect(r.hint).toContain(climb);
       expect(stub.actions.map((a) => a.action)).toEqual(["move_to", "stop"]);
       // Forced: the module refuses the climb the same way, and the SDK neither re-issues nor offers force.
       const p2 = client.moveTo({ x: 11, y: 20, z: 5.7 }, { timeout: 2000, force: true });
-      stub.push(JSON.stringify(dropAt(2, 31, 5)));
+      stub.push(JSON.stringify(dropAt(2, 31, 5, { status: "path_incomplete" })));
       const r2 = await p2;
       expect(r2.ok).toBe(false);
       expect(r2.hint).toContain(climb);
@@ -1218,6 +1219,19 @@ describe("client: movement", () => {
     // Wording approved by the operator, 2026-10-14.
     const lifted = meshZHint({ x: -4090, y: -2460, z: 150 }, 154.2);
     expect(lifted).toBe("arrived on the ground at (-4090.0, -2460.0, z 154.2); the requested z 150.0 was 4.2 yards underground.");
+  });
+
+  test("the meshZ hint reads 'ended N yards below' off where the character ended, and says nothing of a bed it swims over", () => {
+    // Blackfathom's flooded temple: a swimmer asked for (4160, 889, -19.5)
+    // ended held at z -18.1 over a bed the mesh settled at -22.6, and was told
+    // it had ended 3.1 yards below, on another level; (4147, 903, -18) ended
+    // at -17.8 over -22.8 the same way.
+    expect(meshZHint({ x: 4160, y: 889, z: -19.5 }, -22.6, -18.12)).toBeUndefined();
+    expect(meshZHint({ x: 4147, y: 903, z: -18 }, -22.85, -17.76)).toBeUndefined();
+    // On the ground the numbers are the character's: a body 0.3y over the
+    // polygon a level below says how far below the request it stands.
+    const below = meshZHint({ x: 1, y: 2, z: 0.7 }, -6.9, -6.6);
+    expect(below).toContain("ended 7.3 yards below the requested point");
   });
 
   test("arrived with meshZ says which z the mesh used; a plain arrived carries neither", async () => {

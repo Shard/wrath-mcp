@@ -220,16 +220,16 @@ describe("a portal refused in words (SMSG_AREA_TRIGGER_MESSAGE)", () => {
 });
 
 describe("moveToAsync: a ghost's climb is not told fall damage is free", () => {
-  test("a dz > 0 drop keeps the climb recipe alone", async () => {
+  test("a climb (path_incomplete, dz > 0) keeps the climb recipe alone", async () => {
     const stub = startStub({ onConnect: () => world([ghostFlags(20)]) });
     const client = await inWorld(stub);
     await folded(client, "SMSG_UPDATE_OBJECT", 20);
     const ack = await client.moveToAsync({ x: -1207.8, y: 981.15, z: 60.1 });
-    push(stub, result(90, ack.moveId!, "drop", { dz: 3.31, reachedPos: { x: -1207.8, y: 981.15, z: 60.1 } }));
+    push(stub, result(90, ack.moveId!, "path_incomplete", { dz: 3.31, reachedPos: { x: -1207.8, y: 981.15, z: 60.1 } }));
     await folded(client, "WB_MOVE_RESULT", 90);
     await Bun.sleep(5);
     const [drop] = client.drainActionHints();
-    expect(drop).toMatchObject({ action: "moveToAsync", status: "drop" });
+    expect(drop).toMatchObject({ action: "moveToAsync", status: "path_incomplete" });
     expect(drop!.hint).not.toContain("A ghost takes no fall damage.");
     expect(drop!.hint).toContain("force does not apply to climbs");
     client.close();

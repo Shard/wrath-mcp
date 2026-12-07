@@ -386,7 +386,8 @@ arrival's `hint` says what it cost. A ghost always takes it, since the dead
 take no fall damage. Otherwise the result is `drop`, the hint carries the
 estimate, and `moveTo(target, { force: true })` takes it anyway. `force`
 applies to drops only: a step the route would climb is refused forced or not,
-since no client walks up a ledge, and a step that would land underground is
+since no client walks up a ledge, and is answered `path_incomplete` with its
+positive `dz`, and a step that would land underground is
 refused the same way with `surfaceZ` giving the ground height, since no client
 falls through terrain. The split is deliberate: the module reports the ledge
 and walks it on request with the fall packets a client sends, so the server

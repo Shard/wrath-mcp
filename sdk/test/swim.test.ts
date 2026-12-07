@@ -243,9 +243,9 @@ describe("a ledge taken with force that meets another refusal", () => {
     // The SDK judged the fall safe and re-issued with force; the forced walk met a climb.
     await untilAction(stub, "move_to", 2);
     expect(stub.actions.filter((a) => a.action === "move_to")[1]).toMatchObject({ force: true });
-    push(stub, dropAt(91, 2, 3.4, { reachedPos: { x: 12.0, y: 21.0, z: -6.9 } }));
+    push(stub, dropAt(91, 2, 3.4, { status: "path_incomplete", reachedPos: { x: 12.0, y: 21.0, z: -6.9 } }));
     const r = await pending;
-    expect(r).toMatchObject({ ok: false, status: "drop", dz: 3.4 });
+    expect(r).toMatchObject({ ok: false, status: "path_incomplete", dz: 3.4 });
     expect(r.hint).toContain("the route climbs a 3.4-yard step at (12.0, 21.0) that cannot be walked up");
     expect(r.hint).toContain("force does not apply to climbs");
     expect(r.hint).not.toContain("{ force: true }");
