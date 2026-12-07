@@ -2528,9 +2528,9 @@ function interactOutOfReach(state: StateCache, guid: GuidArg): number | undefine
 }
 
 /**
- * `GameObject::GetInteractionDistance` by type, in yards: the radius a plain
- * use (`CMSG_GAMEOBJ_USE`) is measured against. A type not listed takes the
- * core's `INTERACTION_DISTANCE`.
+ * `GameObject::GetInteractionDistance` by type, in yards: how far past the
+ * object's model box a plain use (`CMSG_GAMEOBJ_USE`) reaches. A type not
+ * listed takes the core's `INTERACTION_DISTANCE`.
  */
 const GO_USE_DISTANCE: Readonly<Partial<Record<GameObjectTypeName, number>>> = {
   areadamage: 0,
@@ -2554,11 +2554,48 @@ const GO_USE_DISTANCE: Readonly<Partial<Record<GameObjectTypeName, number>>> = {
 };
 /** `INTERACTION_DISTANCE`, the use radius of every type `GO_USE_DISTANCE` does not list. */
 const GO_USE_DEFAULT_DISTANCE = 5.5;
-/** `DEFAULT_WORLD_OBJECT_SIZE`: a game object's own size is this times its scale (`WorldObject::GetObjectSize`). */
-const WORLD_OBJECT_SIZE = 0.389;
+/**
+ * The largest horizontal half-diagonal of a model box at scale 1, in yards
+ * (rounded up), over every game object template of the type in the pinned
+ * world: the box from the client's own `GameObjectDisplayInfo.dbc`, which
+ * the cache does not hold. A type not listed has no template with a model
+ * and is not judged.
+ */
+const GO_USE_FOOTPRINT: Readonly<Partial<Record<GameObjectTypeName, number>>> = {
+  door: 398,
+  button: 105,
+  questgiver: 28,
+  generic: 8703,
+  trap: 86,
+  chair: 7,
+  spell_focus: 70,
+  text: 4,
+  goober: 79,
+  camera: 2,
+  map_object: 494,
+  duel_arbiter: 2,
+  fishingnode: 1,
+  summoning_ritual: 3,
+  mailbox: 2,
+  do_not_use: 4,
+  guardpost: 3,
+  spellcaster: 12,
+  meetingstone: 5,
+  flagstand: 3,
+  fishinghole: 6,
+  flagdrop: 2,
+  mini_game: 5,
+  capture_point: 3,
+  aura_generator: 3,
+  dungeon_difficulty: 5,
+  barber_chair: 2,
+  destructible_building: 494,
+  guild_bank: 6,
+  trapdoor: 24,
+};
 /** `DEFAULT_COMBAT_REACH`: a player's combat reach is this times its scale (`Player::SetObjectScale`). */
 const PLAYER_COMBAT_REACH = 1.5;
-/** Yards past the core's reach before a use is refused locally: a self position a moment old, and rounding. */
+/** Yards past the ceiling before a use is refused locally: a self position a moment old, and rounding. */
 const GO_USE_SLACK = 1;
 /** `GO_FLAG_LOCKED`: the module judges such an object's lock first, and a key's use has a reach of its own. */
 const GO_FLAG_LOCKED = 0x2;
@@ -2567,16 +2604,19 @@ const GO_FLAG_LOCKED = 0x2;
  * The yards to a game object and the reach a plain use of it has when the
  * cache proves the use out of that reach, else undefined and the use goes out
  * as a client's would. The core drops a `CMSG_GAMEOBJ_USE` from further away
- * without a word (`HandleGameObjectUseOpcode`: `IsWithinDistInMap` with the
- * type's interaction distance, plus the object's size and the player's combat
- * reach, in three dimensions), so an ack alone would say nothing happened.
- * That test is a sphere round the object's origin, every term of it served
- * (the type, both scales, both positions), unlike the model box the other
- * object calls are measured by (`interactOutOfReach`). Not judged: anything
- * whose type, scale or position is unobserved, an object flagged locked
- * (its key's use is what goes out, at the key spell's own reach), a
- * transport, an object riding one, or anything while the character sits in
- * a vehicle.
+ * without a word (`HandleGameObjectUseOpcode`), so an ack alone would say
+ * nothing happened. Its test is the model's box, not a sphere: `GameObject`
+ * overrides `_IsWithinDist` with `IsInRange3d`, the display's box at the
+ * object's scale, turned to its facing and grown on each axis by the type's
+ * interaction distance plus the player's combat reach. The cache does not
+ * hold the box, so a use is refused only past the farthest any model of the
+ * type reaches across the ground (`GO_USE_FOOTPRINT` at the object's scale,
+ * plus the growth on both axes) — a lair's gate is opened from 9y of its
+ * origin, and a door's ceiling is some 400y. `reach` is the growth, what the
+ * hint calls the range. Not judged: anything whose type, scale or position
+ * is unobserved, a type with no footprint, an object flagged locked (its
+ * key's use is what goes out, at the key spell's own reach), a transport, an
+ * object riding one, or anything while the character sits in a vehicle.
  */
 function gameObjectUseOutOfReach(state: StateCache, guid: string): { distance: number; reach: number; name: string | undefined } | undefined {
   if (state.self.vehicle !== undefined) return undefined;
@@ -2591,10 +2631,18 @@ function gameObjectUseOutOfReach(state: StateCache, guid: string): { distance: n
   const goScale = obj.fields.get("scale")?.value;
   const selfScale = state.self.fields.get("scale")?.value;
   if (goScale === undefined || selfScale === undefined) return undefined;
+  const footprint = GO_USE_FOOTPRINT[type];
+  if (footprint === undefined) return undefined;
+  const pos = pointOf(obj)?.value;
+  const self = state.self.position?.value;
   const distance = distanceToUnit(state, guid);
-  if (distance === undefined) return undefined;
-  const reach = (GO_USE_DISTANCE[type] ?? GO_USE_DEFAULT_DISTANCE) + WORLD_OBJECT_SIZE * goScale + PLAYER_COMBAT_REACH * selfScale;
-  return distance > reach + GO_USE_SLACK ? { distance: Math.round(distance), reach: Math.round(reach), name: view?.name } : undefined;
+  if (pos === undefined || self === undefined || distance === undefined) return undefined;
+  const reach = (GO_USE_DISTANCE[type] ?? GO_USE_DEFAULT_DISTANCE) + PLAYER_COMBAT_REACH * selfScale;
+  // The box grown by `reach` on each axis: its corner is at most the
+  // footprint plus `reach` on both axes from the origin, across the ground.
+  const ceiling = footprint * goScale + Math.SQRT2 * reach;
+  const across = Math.hypot(pos.x - self.x, pos.y - self.y);
+  return across > ceiling + GO_USE_SLACK ? { distance: Math.round(distance), reach: Math.round(reach), name: view?.name } : undefined;
 }
 
 /** The `too_far` hint every interaction helper gives, nothing having been sent. */

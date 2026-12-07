@@ -839,10 +839,14 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
   `too_far` with the distance and the interaction helpers' hint, nothing
   sent, where it acked `ok` and nothing happened in the world: the core
   drops a `CMSG_GAMEOBJ_USE` from past the object's reach without a word
-  (`HandleGameObjectUseOpcode`). The reach is the core's own sphere, every
-  term of it served: the type's interaction distance (5y for a door, 5.5y
-  for a button), plus the object's size and the player's combat reach, each
-  by its scale, in three dimensions, with a yard of slack. Not judged, and
+  (`HandleGameObjectUseOpcode`). The core measures the use by the object's
+  model box, at its scale and facing, grown on each axis by the type's
+  interaction distance (5y for a door, 5.5y for a button) and the player's
+  combat reach (`GameObject::IsInRange3d`). The cache does not hold the
+  box, so a use is refused only a yard past the farthest any model of the
+  type reaches across the ground in the pinned world (a door's is some
+  400y); a gate used from 9y of its origin, which the core accepts, is sent.
+  A type no template gives a model is not judged either. Not judged, and
   sent as before: an object flagged locked (the module's lock answer comes
   first, and a key's use has its own reach), a transport or an object on
   one, anything whose type, scale or position is unobserved, and anything
