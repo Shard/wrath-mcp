@@ -142,8 +142,10 @@ describe("interact on a locked door", () => {
       const pending = client.interact(DOOR_GUID);
       await untilAction(stub, "use_item");
       push(stub, frame(90, "SMSG_SPELL_START", { casterGuid: SELF_GUID, spellId: KEY_SPELL, castTimeMs: 0 }));
+      push(stub, frame(91, "SMSG_SPELL_GO", { casterGuid: SELF_GUID, spellId: KEY_SPELL, hitGuids: [], misses: [] }));
+      push(stub, frame(92, "SMSG_UPDATE_OBJECT", { blocks: 1, objects: [{ update: "values", guid: DOOR_GUID, fields: { goState: 0 } }] }));
       const r = await pending;
-      expect(r).toMatchObject({ ok: true, action: "use_item", key: KEY_ENTRY });
+      expect(r).toMatchObject({ ok: true, action: "use_item", key: KEY_ENTRY, open: true });
       expect(stub.actions.map((a) => [a.action, a.bag, a.slot, a.targetGuid])).toEqual([
         ["interact", undefined, undefined, undefined],
         ["use_item", 255, slot, DOOR_GUID],

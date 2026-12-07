@@ -5356,7 +5356,16 @@ describe("client: pet, group, mail and bank helpers", () => {
     expect(await invite).toMatchObject({ ok: false, status: "refused", result: 5 });
     expect(client.drainActionHints()[0]?.hint).toContain("already in a group");
 
-    expect(client.acceptGroupInvite({ timeout: 2000 })).rejects.toThrow(/no invitation is pending/);
+    const raws = stub.actions.length;
+    expect(await client.acceptGroupInvite({ timeout: 2000 })).toEqual({
+      ok: false,
+      status: "no_offer",
+      inGroup: false,
+      hint:
+        "no group invitation is pending (state.group()?.pendingInvite is undefined): nobody has invited you, " +
+        "or the invite already expired; nothing was sent",
+    });
+    expect(stub.actions.length).toBe(raws);
     stub.push(frame(511, "SMSG_GROUP_INVITE", { canAccept: true, inviterName: "Ordrick" }));
     await client.events.waitForOpcode("SMSG_GROUP_INVITE", { timeout: 2000 });
     const accept = client.acceptGroupInvite({ timeout: 2000 });
@@ -5368,7 +5377,16 @@ describe("client: pet, group, mail and bank helpers", () => {
         members: [{ name: "Ordrick", guid: "9", online: true, subGroup: 0, flags: 0, roles: 0 }], leaderGuid: "9", lootMethod: 0,
       }),
     );
-    expect((await accept).inGroup).toBe(true);
+    expect(await accept).toMatchObject({ inGroup: true });
+    // In the party already (a party formed before the run): told so, nothing sent.
+    const sent = stub.actions.length;
+    expect(await client.acceptGroupInvite({ timeout: 2000 })).toEqual({
+      ok: false,
+      status: "no_offer",
+      inGroup: true,
+      hint: "no group invitation is pending, and you are already in a group (state.group().inGroup): there is nothing to accept; nothing was sent",
+    });
+    expect(stub.actions.length).toBe(sent);
     const leave = client.leaveGroup({ timeout: 2000 });
     at = await untilAction(stub, "raw", at + 1);
     expect(stub.actions[at]).toMatchObject({ opcode: "CMSG_GROUP_DISBAND", payload: "" });

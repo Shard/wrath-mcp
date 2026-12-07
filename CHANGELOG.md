@@ -64,6 +64,18 @@ Wire protocol: unchanged, `1`. Every wire change below is an addition.
 
 ### Added
 
+- **The keyring in `state.bag()`.** `bag().keyring` lists the keys on the
+  keyring, which a client shows beside the bags, as rows like `items`' at
+  bag 255 and the keyring slot (86-117); they stay out of `items`,
+  `freeSlots` and `totalSlots`. `useItem` takes a key there by its name. The
+  module already served the slots (`invSlot86`..`117` on self); only a
+  collect objective's count and `interact`'s search for a door's key read
+  them, so a model never saw the key it held.
+- **`state.units({ type: "creature" })`** reads as `type: "unit"`: the core's
+  own word for a non-player unit, which models across families reached for
+  and were refused. Rows still say `"unit"`; the refusal of an unknown type
+  says `"creature" reads as "unit"`.
+
 - **Raids.** The raw allowlist takes `CMSG_GROUP_RAID_CONVERT` (the party
   frame's "Convert to Raid"; a raid map refuses a group that is not one) and
   the raid frame's subgroup moves, `CMSG_GROUP_CHANGE_SUB_GROUP` and
@@ -521,6 +533,44 @@ Wire protocol: unchanged, `1`. Every wire change below is an addition.
   its inventory views put it on the item's name.
 
 ### Changed
+
+- **A cast at a door is answered when it has ended.** `interact` on a locked
+  door or button with its key carried resolved at the key's cast start, and
+  `castSpell` at one (a rogue's Pick Lock) at dispatch; the cast runs about
+  five seconds, moving cancels it, and the door stands open a few seconds
+  after it, so models read `ok` as open, walked, and opened every keyed door
+  two to four times. Both now wait the cast out as `unstuck` waits Stuck's:
+  the server's first word, then within the start's cast time its go or its
+  failure, then the door's own `goState` as every client in range is sent it.
+  The answer adds `open` and a one-sentence `note` (open now, and closing
+  again on its own) to the ack, or is `cast_failed` with the reason and a
+  hint naming the key or spell and the door: `already_open` said as such
+  rather than the interrupt the core sends after it, and an interrupt after a
+  move this client sent during the cast said as the move. A refusal after the
+  go (the lock checked again in the spell's effect) is a failure too.
+  `castSpell` at a door or button no longer feeds that cast to the verdict
+  watch: the call's own result and hint report it, once. A cast at anything
+  else is unchanged. `useItem` of a key is unchanged (the answer at the start).
+- **A shut door's move hint says what opens it from what the client holds.**
+  The `path_incomplete` door hint ended "Open it with interact(guid), or find
+  what opens it." whatever the lock. It now reads the door's flags and the
+  lock a `409 locked` answer named for it: a door a client cannot click
+  (`GO_FLAG_NOT_SELECTABLE`) is not sent to `interact`; a known lock says
+  the key you carry, or what it takes (`only its key (item N, not carried)
+  or lockpicking N (Pick Lock)`), or that no key or lockpicking opens it; a
+  door flagged locked whose lock is not yet known says `interact` uses its
+  key if carried or names what opens it. A lock learned while the door was
+  flagged is dropped once the flag is gone (an instance script cleared it).
+  Nothing about levers or scripts is said.
+- **`acceptGroupInvite` with no invitation pending answers instead of
+  throwing**: `{ ok: false, status: "no_offer", inGroup, hint }`, nothing
+  sent, as `acceptResurrection` answers with no offer, and the hint says when
+  `state.group()` already shows you in a group (a party formed before the
+  run). A caller that read the result as `GroupState` narrows it first.
+- **`target_aurastate`'s hint** read "e.g. low enough health" alone, which
+  misled for a Power Word: Shield on a target with Weakened Soul; it now
+  names both sides as `caster_aurastate` does, with the health threshold an
+  execute's aura state is, and points at the target's auras.
 
 - **The steep re-plan goes round ground steeper than the client walks.**
   The 3.3.5a client walks up nothing steeper than 50 degrees (the drop

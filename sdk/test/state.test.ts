@@ -916,7 +916,7 @@ describe("state cache: self progress, target and inventory", () => {
     expect(bag.items[0]?.itemId).toBeUndefined();
     expect(bag.freeSlots).toBe(15);
     // No inventory fields at all: nothing occupied has been observed.
-    expect(withWorld([]).bag()).toEqual({ items: [], freeSlots: 16, totalSlots: 16, bags: [] });
+    expect(withWorld([]).bag()).toEqual({ items: [], freeSlots: 16, totalSlots: 16, bags: [], keyring: [] });
   });
 
   test("a zeroed slot is empty, not an item with guid 0", () => {
@@ -1531,10 +1531,22 @@ describe("state.units(): the flat scan helper", () => {
     expect(c.closest({ type: "gameobject" } as never)?.guid).toBe(OBJECT_GUID);
     for (const type of ["npc", "game_object", "gameobjects", " gameObject"]) {
       expect(() => c.units({ type } as never)).toThrow(
-        `state.units() filter: type received ${JSON.stringify(type)}, expected one of "unit", "player", "gameObject", "corpse" (any letter case).`,
+        `state.units() filter: type received ${JSON.stringify(type)}, expected one of "unit", "player", "gameObject", "corpse" ` +
+          '(any letter case; "creature" reads as "unit").',
       );
     }
     expect(() => c.units({ type: 1 } as never)).toThrow(/type received 1, expected one of/);
+  });
+
+  test('"creature", the core\'s word for a non-player unit, reads as "unit" in any letter case', () => {
+    const c = cache();
+    const unitGuids = c.units({ type: "unit" }).map((r) => r.guid);
+    expect(unitGuids.length).toBeGreaterThan(0);
+    for (const type of ["creature", "Creature", "CREATURE"]) expect(c.units({ type } as never).map((r) => r.guid)).toEqual(unitGuids);
+    expect(c.closest({ type: "creature" })?.guid).toBe(c.closest({ type: "unit" })?.guid);
+    // Rows keep their own word.
+    expect(c.units({ type: "creature" }).every((r) => r.type === "unit")).toBe(true);
+    expect(() => c.units({ type: "creatures" } as never)).toThrow(/type received "creatures"/);
   });
 
   test("alive: true and alive: false both need the observation", () => {
@@ -2176,9 +2188,10 @@ describe("state cache: quest objectives from the quest query", () => {
     // `bag()`: a key on the keyring (86-117) read have 0 while it was carried.
     const c = withWorld([questAccepted, questQueryResponse(), selfSlots(36, { 86: [ITEM_GUID_LO, ITEM_GUID_HI] }), itemCreate]);
     expect(c.quest(QUEST_ID)!.objectives!.at(-1)).toMatchObject({ kind: "collect", have: 5, done: true });
-    // The views and their shapes are unchanged: no view lists the keyring.
+    // The key is on the keyring, not in the bags.
     expect(c.inventory).toEqual([]);
     expect(c.bag().items).toEqual([]);
+    expect(c.bag().keyring).toMatchObject([{ bag: 255, slot: 86 }]);
   });
 
   test("a collect objective counts tokens in the currency slots, and adds them to the rest", () => {
@@ -3549,7 +3562,7 @@ describe("pets, group, mail, bank, trade", () => {
     expect(cache.snapshot().bank.items).toHaveLength(2);
   });
 
-  test("keyring and currency slots 86-149 land in self.fields by name and stay out of every view", () => {
+  test("keyring and currency slots 86-149 land in self.fields by name; the keyring is bag().keyring, outside the bag counts", () => {
     const selfValues = (seq: number, fields: Record<string, number>) => frame(seq, "SMSG_UPDATE_OBJECT", { blocks: 1, objects: [{ update: "values", guid: SELF_GUID, fields }] });
     const cache = StateCache.replay(
       toEvents([...loginSequence, selfValues(50, { invSlot86Lo: ITEM_GUID_LO, invSlot86Hi: ITEM_GUID_HI, invSlot149Lo: 0, invSlot149Hi: 0 }), itemCreate, itemQuery]),
@@ -3558,9 +3571,17 @@ describe("pets, group, mail, bank, trade", () => {
     expect(cache.self.fields.get("invSlot86Lo")?.value).toBe(ITEM_GUID_LO);
     expect(cache.self.fields.get("invSlot86Hi")?.value).toBe(ITEM_GUID_HI);
     expect(cache.self.fields.get("invSlot149Lo")?.value).toBe(0);
-    // The model-facing views are unchanged: `inventory` stops at the bank bags, `bag()` at the worn bags.
+    // `inventory` stops at the bank bags and `bag().items` at the worn bags;
+    // the keyring is its own list, as a client shows it, and the currency
+    // slots stay out.
     expect(cache.inventory).toEqual([]);
     expect(cache.bag().items).toEqual([]);
+    expect(cache.bag().freeSlots).toBe(16);
+    expect(cache.bag().keyring).toEqual([
+      expect.objectContaining({ bag: 255, slot: 86, itemId: cache.nearby.get(cache.bag().keyring[0]!.guid)?.entry?.value }),
+    ]);
+    expect(cache.bag().keyring[0]!.itemId).toBeDefined();
+    expect(cache.bag().keyring[0]!.name).toBeDefined();
     expect(cache.bank().items).toEqual([]);
   });
 

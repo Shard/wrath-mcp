@@ -525,10 +525,12 @@ function actionNames(client: WrathClient, body: Record<string, unknown>): Action
     if (typeof body["itemId"] === "number") item = state.items.get(body["itemId"])?.value.name;
     else if (typeof body["itemGuid"] === "string") {
       const g = body["itemGuid"];
-      item = state.bag().items.find((i) => i.guid === g)?.name ?? state.inventory.find((i) => i.guid === g)?.name;
+      const carried = state.bag();
+      item = [...carried.items, ...carried.keyring].find((i) => i.guid === g)?.name ?? state.inventory.find((i) => i.guid === g)?.name;
     } else if (typeof body["bag"] === "number" && typeof body["slot"] === "number") {
       const { bag, slot } = body as { bag: number; slot: number };
-      item = state.bag().items.find((i) => i.bag === bag && i.slot === slot)?.name;
+      const carried = state.bag();
+      item = [...carried.items, ...carried.keyring].find((i) => i.bag === bag && i.slot === slot)?.name;
     } else if (body["action"] === "loot_item" && typeof body["slot"] === "number") {
       const id = state.lastLoot()?.items.find((i) => i.slot === body["slot"])?.itemId;
       if (id !== undefined) item = state.items.get(id)?.value.name;
@@ -1726,7 +1728,7 @@ const BIGINT_STRINGIFY_RE = /serialize\s+(a\s+)?BigInt/i;
  * failure; the object is untouched.
  */
 const BAG_ARRAY_METHOD_RE = /^[\w$.()[\]'"]*bag[\w$.()[\]'"]*\.(map|filter|find|forEach|some|every|reduce|flatMap|slice|sort)\b.* is not a function/i;
-const BAG_SHAPE_NOTE = "state.bag() returns { items, freeSlots, totalSlots, bags }; its rows are the items array";
+const BAG_SHAPE_NOTE = "state.bag() returns { items, freeSlots, totalSlots, bags, keyring }; its rows are the items array";
 
 export function renderError(err: unknown): string {
   const text = renderErrorText(err);
