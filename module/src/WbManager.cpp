@@ -13401,8 +13401,9 @@ namespace WrathBench
                 {
                     // HandleGameObjectQueryOpcode: entry, type, displayId, name,
                     // 3 empty names, iconName, castBarCaption, unk1, then the
-                    // 24 raw data u32s, size and quest items (template
-                    // internals a client gets but the agent has no use for).
+                    // 24 raw data u32s (served as they are: what each means
+                    // is the type's, read in TypeScript), size and quest
+                    // items (left unread).
                     name = "SMSG_GAMEOBJECT_QUERY_RESPONSE";
                     uint32 entry = 0; p >> entry;
                     if (entry & 0x80000000)
@@ -13413,9 +13414,22 @@ namespace WrathBench
                     uint32 gtype, display; p >> gtype >> display;
                     std::string gname; p >> gname;
                     std::string n2, n3, n4; p >> n2 >> n3 >> n4; // always empty
-                    std::string iconName, castBarCaption; p >> iconName >> castBarCaption;
+                    std::string iconName, castBarCaption, unk1; p >> iconName >> castBarCaption >> unk1;
                     w.Add("entry", entry).Add("found", true).Add("name", gname)
                      .Add("type", gtype).Add("displayId", display).Add("castBarCaption", castBarCaption);
+                    // A short packet keeps the name rather than turning the
+                    // whole answer into a decode error.
+                    if (p.size() - p.rpos() >= MAX_GAMEOBJECT_DATA * sizeof(uint32))
+                    {
+                        std::string raw = "[";
+                        for (uint32 i = 0; i < MAX_GAMEOBJECT_DATA; ++i)
+                        {
+                            uint32 v; p >> v;
+                            raw += (i ? "," : "") + std::to_string(v);
+                        }
+                        raw += "]";
+                        w.Raw("data", raw);
+                    }
                     break;
                 }
                 case SMSG_ITEM_QUERY_SINGLE_RESPONSE:
