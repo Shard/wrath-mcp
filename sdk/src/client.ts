@@ -3040,14 +3040,14 @@ const seconds = (ms: number): string => `${Number((ms / 1000).toFixed(1))}s`;
  * The note on a door a use or a cast left open: open now, and when it closes
  * again by its template's auto-close time (`autoCloseMs`; "a few seconds"
  * when the client has none, nothing when it is 0, which the core never
- * resets). In a party, that whoever is not through by then is shut out.
+ * resets). In a party, that whoever is not through by then finds it shut.
  */
 function doorOpenNote(door: string, autoCloseMs: number | undefined, grouped: boolean): string {
   if (autoCloseMs === 0) return `${door} is open now`;
   const when = autoCloseMs === undefined ? "after a few seconds" : `after ${seconds(autoCloseMs)}`;
   return (
     `${door} is open now; it closes again on its own ${when}, so go through at once` +
-    (grouped ? "; anyone in your party not through by then is shut out" : "")
+    (grouped ? "; anyone in your party not through by then finds it shut again" : "")
   );
 }
 /** Loot slot types the auto-loot sequence stores: ALLOW_LOOT (0) and OWNER (4). */

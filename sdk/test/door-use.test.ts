@@ -100,13 +100,13 @@ describe("interact on a door says how it stands after the use", () => {
     expect(hints).toEqual([]);
   });
 
-  test("in a party, the note says whoever is not through by then is shut out", async () => {
+  test("in a party, the note says whoever is not through by then finds it shut again", async () => {
     const { r } = await use([doorCreate(), doorQuery(), party], 0);
     expect(r).toMatchObject({
       open: true,
       note:
         '"Ember Gate" is open now; it closes again on its own after 3s, so go through at once; ' +
-        "anyone in your party not through by then is shut out",
+        "anyone in your party not through by then finds it shut again",
     });
   });
 

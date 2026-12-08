@@ -560,7 +560,7 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
   `SMSG_GAMEOBJECT_QUERY_RESPONSE` (additive on wire protocol `1`), and
   `state.gameObjects` carries a door's or a button's as `autoCloseMs`. The
   note says "closes again on its own after 3s, so go through at once", and
-  in a party that anyone not through by then is shut out; an auto-close
+  in a party that anyone not through by then finds it shut again; an auto-close
   time of 0, which the core never resets, says nothing about closing. A
   key's or Pick Lock's open note and a shut door's `path_incomplete` hint
   ("Open it with interact(guid) (it closes again after 3s), or find what
