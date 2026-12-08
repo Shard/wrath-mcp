@@ -4711,7 +4711,9 @@ namespace WrathBench
     // ask again. Otherwise the mesh's refusal stands. A search that finds
     // nothing, with no offer and its budget not spent, is remembered
     // (Swim::Misses, BenchSession::bridgeMisses) by what it depends on, so
-    // the same move asked again soon does not search again. `replaced` says
+    // the same move asked again soon does not search again: the point's
+    // polygon among them only when a crossing got as far as the walk on to
+    // it, else any point on the island is the same miss. `replaced` says
     // whether `out` is no longer the mesh's own answer. The character's own
     // walk only.
     bool Manager::SwimBridge(BenchSession& s, Unit* mover, float x, float y, float z, bool unitTarget, bool force,
@@ -4764,7 +4766,12 @@ namespace WrathBench
             a.Add("costUs", (int64_t)elapsed().count());
             return true;
         };
-        if (s.bridgeMisses.Known(key, now))
+        // A miss that no crossing got as far as the walk on for is the
+        // island's, whatever point on it is asked (`end` 0); one that did is
+        // the point's.
+        Swim::MissKey anyPoint = key;
+        anyPoint.end = 0;
+        if (s.bridgeMisses.Known(key, now) || s.bridgeMisses.Known(anyPoint, now))
             return finish("known", "", 0);
 
         // The island's water nearest the start first, at most BRIDGE_MAX_WATER.
@@ -4813,6 +4820,7 @@ namespace WrathBench
         PathResolve walk, on, route;
         PathResolve offer;
         bool hasOffer = false;
+        bool reachedOn = false;
         bool const doors = !GhostPassesDoors(mover, mover->ToPlayer());
         // A leg refused only for a ledge to fall from: the caller's to force.
         auto ledge = [](PathResolve const& p) {
@@ -4858,6 +4866,7 @@ namespace WrathBench
                         return "walk_short";
                     return nullptr;
                 case ON:
+                    reachedOn = true;
                     on = ResolvePath(mover, x, y, z, unitTarget, nullptr, nullptr, force, nullptr, &to);
                     if (on.status)
                     {
@@ -4928,7 +4937,7 @@ namespace WrathBench
             return finish("offer", at.reason, at.tried);
         }
         if (!at.spent)
-            s.bridgeMisses.Remember(key, now);
+            s.bridgeMisses.Remember(reachedOn ? key : anyPoint, now);
         return finish("refused", at.reason, at.tried);
     }
 

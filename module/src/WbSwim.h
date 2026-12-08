@@ -486,8 +486,9 @@ namespace WrathBench
         }
 
         // What a search that found no crossing depends on (Bridge's misses):
-        // the map, the start's polygon, the point's polygon and the island's
-        // least one, the body's collision height in centimetres (a mount or a
+        // the map, the start's polygon, the point's polygon (0 when no
+        // crossing got as far as the walk on to it, so the miss is the
+        // island's for any point on it) and the island's least one, the body's collision height in centimetres (a mount or a
         // form changes which water is deep enough to swim and which lines are
         // clear) and whether ledges were walked (`force`).
         struct MissKey

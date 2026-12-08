@@ -760,13 +760,16 @@ move. A leg the mesh refuses only for a ledge to fall from (`drop`, which
 when no pair is taken the first offer is the answer (`drop` with its edge
 and step; `path_incomplete` with `door`, short of the door), as a move
 through water answers a leg's ledge or door, so the caller can force the
-ledge or open the door and ask again. Otherwise the mesh's refusal stands.
-The whole search is held to one world tick's time for queued requests
+ledge or open the door and ask again; a forced move then walks a ledge on
+either leg, the one offered and any on the other, which no caller has
+judged (a known limit). Otherwise the mesh's refusal stands. The whole search is held to one world tick's time for queued requests
 (20ms), read between its stages, so it overruns that by one stage at most;
 once spent it ends with the mesh's refusal (or an offer already found). A
 search that found nothing, with no offer and time left, is remembered for
-30s by what it depends on (the map, the start's polygon, the point's, the
-island's, the body's collision height, `force`; at most 8, the oldest
+30s by what it depends on (the map, the start's polygon, the point's when
+a pair got as far as the walk on to it and else none, so that miss holds
+for any point on the island, the island's, the body's collision height,
+`force`; at most 8, the oldest
 replaced first, and a search on another map forgets them), and the same
 move asked again in that time is not searched again. The audit's
 `move_swim` names the leg `bridge`, with the island's and its water's

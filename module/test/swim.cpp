@@ -351,6 +351,15 @@ static void Bridging()
     Swim::MissKey other = k;
     other.end = 204;
     Check(!misses.Known(other, 1000), "another point on the same island is searched: the last leg is the point's");
+    // A miss no crossing got as far as the last leg for is the island's (`end` 0).
+    Swim::MissKey island = k;
+    island.end = 0;
+    misses.Remember(island, 1000);
+    Swim::MissKey anyPoint = other;
+    anyPoint.end = 0;
+    Check(misses.Known(anyPoint, 1000), "a miss before the last leg is known for any point on the island");
+    misses.entries.clear();
+    misses.Remember(k, 1000);
     other = k;
     other.heightCm = 312;
     Check(!misses.Known(other, 1000), "a taller body (a mount) searches again");
