@@ -148,10 +148,11 @@ namespace WbNav
 
     // Whether `ref` lies on an island `startRef` cannot reach: its component
     // closes under ISLAND_MAX_POLYS polygons without holding `startRef`.
-    // `island` gets the component when it does. A zero `startRef` (no start
-    // polygon) is held by no component.
+    // `island` gets the component when it does; `reached`, when it does not,
+    // the polygons flooded, which are as reachable as `ref` is. A zero
+    // `startRef` (no start polygon) is held by no component.
     bool OnIsland(dtNavMesh const* navMesh, dtQueryFilter const& filter, dtPolyRef startRef, dtPolyRef ref,
-        std::vector<dtPolyRef>* island = nullptr);
+        std::vector<dtPolyRef>* island = nullptr, std::vector<dtPolyRef>* reached = nullptr);
 
     // The walkable point nearest `point` within `extents` (Detour's
     // findNearestPoly) whose polygon is not on an island `startRef` cannot

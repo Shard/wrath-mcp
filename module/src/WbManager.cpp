@@ -4671,10 +4671,13 @@ namespace WrathBench
     // looked across from (those nearest the start), and at most
     // BRIDGE_MAX_TRIES crossings, shortest first and BRIDGE_APART yards apart
     // at an end, are judged and walked. A search costs the world thread an
-    // island flood, a nearest-polygon query a water polygon, and per crossing
-    // tried a flood, the swim's line-of-sight samples, two mesh routes and a
-    // door scan; the whole of it is held to BRIDGE_BUDGET, read between its
-    // stages, so it overruns that by at most one stage (one mesh route).
+    // island flood, per water polygon a nearest-polygon query for each third
+    // island stepped past (at most WbNav::NEAREST_MAX_ISLANDS) and a flood
+    // for each polygon not yet known (each third island flooded once, then
+    // barred), and per crossing tried the swim's line-of-sight samples, two
+    // mesh routes and a door scan; the whole of it is held to BRIDGE_BUDGET,
+    // read between its stages and before every flood, so it overruns that by
+    // at most one stage (one mesh route).
     // The budget is one world tick's time for queued requests (kTaskBudget):
     // a search costs the world at most what a tick already gives requests.
     static constexpr float BRIDGE_YARDS = 25.0f;
@@ -4691,14 +4694,14 @@ namespace WrathBench
     // own. A client's character walks into the water on its own side, swims
     // to the island's water, climbs out and walks on. So: for the island's
     // water polygons, the nearest water of the mesh within BRIDGE_YARDS that
-    // is not the island's (WbNav::NearestWater) is a way across
-    // (Swim::Shore); a pairing whose nearest water is a third island's is
-    // dropped, not paired again (the island's other water polygons pair on
-    // their own). The shortest few (Swim::Shortest) are tried in turn
-    // (Swim::TryShores), each judged in stages, cheapest first: its near
-    // side reachable from the start (not an island of its own), both ends in
-    // water deep enough to swim, the swim from the surface hold on the near
-    // side to the hold on the far side clear on the line or under what stands
+    // is not the island's and that the start reaches (WbNav::NearestWater,
+    // stepped past third islands by Swim::NearestAcross: slivers of water
+    // under a slab's edge lie nearer the island's water than the start's
+    // own side) is a way across (Swim::Shore). The shortest few
+    // (Swim::Shortest) are tried in turn (Swim::TryShores), each judged in
+    // stages, cheapest first: both ends in water deep enough to swim, the
+    // swim from the surface hold on the near side to the hold on the far
+    // side clear on the line or under what stands
     // across it (Swim::Cross, as SwimAcross judges it), the mesh's route from
     // where the body is to the near side, the mesh's route from the far
     // side's hold to the point, and the joined route (Swim::Join) clear of
@@ -4785,7 +4788,10 @@ namespace WrathBench
         std::stable_sort(order.begin(), order.end(), [&](size_t i, size_t j) { return away(i) < away(j); });
         if (order.size() > BRIDGE_MAX_WATER)
             order.resize(BRIDGE_MAX_WATER);
-        std::unordered_set<dtPolyRef> const barred(island.begin(), island.end());
+        // The island's polygons, then each third island stepped past.
+        std::unordered_set<dtPolyRef> barred(island.begin(), island.end());
+        std::unordered_set<dtPolyRef> reached;
+        uint32 stepped = 0;
         float const extents[3] = { BRIDGE_YARDS, BRIDGE_HEIGHT, BRIDGE_YARDS };
         std::vector<Swim::Shore> shores;
         for (size_t i : order)
@@ -4794,7 +4800,20 @@ namespace WrathBench
                 return finish("refused", "budget", 0);
             dtPolyRef nearRef = 0;
             float nearPt[3] = { 0.0f, 0.0f, 0.0f };
-            if (!WbNav::NearestWater(query, &centres[i * 3], extents, barred, &nearRef, nearPt))
+            Swim::Pairing const across = Swim::NearestAcross<dtPolyRef>(
+                [&](std::unordered_set<dtPolyRef> const& bar, dtPolyRef* ref) {
+                    return WbNav::NearestWater(query, &centres[i * 3], extents, bar, ref, nearPt);
+                },
+                [&](dtPolyRef ref, std::vector<dtPolyRef>& closed, std::vector<dtPolyRef>& open) {
+                    return WbNav::OnIsland(navMesh, base, startRef, ref, &closed, &open);
+                },
+                spent, barred, reached, WbNav::NEAREST_MAX_ISLANDS, &nearRef, &stepped);
+            if (across == Swim::Pairing::Spent)
+            {
+                a.Add("stepped", stepped);
+                return finish("refused", "budget", 0);
+            }
+            if (across != Swim::Pairing::Found)
                 continue;
             float farPt[3] = { 0.0f, 0.0f, 0.0f };
             if (dtStatusFailed(query->closestPointOnPoly(water[i], nearPt, farPt, nullptr)))
@@ -4804,16 +4823,14 @@ namespace WrathBench
             shore.far = { farPt[2], farPt[0], farPt[1] };
             shore.yards = std::sqrt((shore.far.x - shore.near.x) * (shore.far.x - shore.near.x)
                 + (shore.far.y - shore.near.y) * (shore.far.y - shore.near.y));
-            shore.key = uint64_t(nearRef);
             if (shore.yards <= BRIDGE_YARDS)
                 shores.push_back(shore);
         }
         std::vector<Swim::Shore> const tries = Swim::Shortest(shores, BRIDGE_MAX_TRIES, BRIDGE_APART);
-        a.Add("shores", (uint64_t)shores.size());
+        a.Add("shores", (uint64_t)shores.size()).Add("stepped", stepped);
 
         // One crossing's state across its stages, and the first offer.
-        enum : uint32 { NEAR_REACHABLE, DEEP, SWIM, WALK, ON, DOORS, STAGES };
-        std::unordered_map<uint64_t, bool> reachable;
+        enum : uint32 { DEEP, SWIM, WALK, ON, DOORS, STAGES };
         Swim::Liquid atNear, atFar;
         WbVec from, to;
         Swim::Crossing c;
@@ -4830,13 +4847,6 @@ namespace WrathBench
             Swim::Shore const& t = tries[i];
             switch (k)
             {
-                case NEAR_REACHABLE:
-                {
-                    auto it = reachable.find(t.key);
-                    if (it == reachable.end())
-                        it = reachable.emplace(t.key, !WbNav::OnIsland(navMesh, base, startRef, dtPolyRef(t.key), nullptr)).first;
-                    return it->second ? nullptr : "near_island";
-                }
                 case DEEP:
                     // Read a yard under each shore point: the mesh's water lies
                     // on the surface, where a read can fall either side of the

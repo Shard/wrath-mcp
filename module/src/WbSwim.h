@@ -27,6 +27,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <unordered_set>
 #include <vector>
 
 namespace WrathBench
@@ -413,7 +414,6 @@ namespace WrathBench
             WbVec near{};
             WbVec far{};
             float yards{0.0f};
-            uint64_t key{0}; // the caller's own: the near side's polygon
         };
 
         // The crossings Bridge tries, shortest first, at most `max` of them:
@@ -437,6 +437,56 @@ namespace WrathBench
                     kept.push_back(s);
             }
             return kept;
+        }
+
+        // The water on the start's side across from one of the island's water
+        // polygons (Bridge's pairing): the nearest water of the mesh that is
+        // not barred (`nearest(barred, &ref)`; the island's own polygons are
+        // barred from the start), stepped past every third island it lies on
+        // (`island(ref, closed, open)`: true, with the island's polygons in
+        // `closed`, when `ref` is on a closed piece the start cannot reach;
+        // else false, with any polygons it found as reachable as `ref` in
+        // `open`), past at most
+        // `maxIslands` of them (0: the nearest alone). Where a slab or an
+        // arch stands over the water the mesh can leave slivers of water
+        // under its edge, each a closed piece of its own, nearer every
+        // polygon of the island's water than the start's own side is; taking
+        // the nearest alone, every pairing ends on one.
+        // A third island stepped past stays barred for the rest of the search
+        // (`barred` grows), so each is flooded once, and a polygon found
+        // reachable (`reached` grows) is not flooded again. `spent()` is read before
+        // each flood. `stepped` counts the third islands found.
+        enum class Pairing { Found, None, Spent };
+
+        template <class Ref, class Nearest, class Island, class Spent>
+        Pairing NearestAcross(Nearest&& nearest, Island&& island, Spent&& spent, std::unordered_set<Ref>& barred,
+            std::unordered_set<Ref>& reached, uint32_t maxIslands, Ref* out, uint32_t* stepped)
+        {
+            for (uint32_t round = 0; round <= maxIslands; ++round)
+            {
+                Ref ref{};
+                if (!nearest(static_cast<std::unordered_set<Ref> const&>(barred), &ref))
+                    return Pairing::None;
+                if (reached.count(ref))
+                {
+                    *out = ref;
+                    return Pairing::Found;
+                }
+                if (spent())
+                    return Pairing::Spent;
+                std::vector<Ref> closed, open;
+                if (!island(ref, closed, open))
+                {
+                    reached.insert(open.begin(), open.end());
+                    reached.insert(ref);
+                    *out = ref;
+                    return Pairing::Found;
+                }
+                barred.insert(closed.begin(), closed.end());
+                barred.insert(ref);
+                ++*stepped;
+            }
+            return Pairing::None;
         }
 
         // One search's crossings tried in turn (Bridge): each crossing's

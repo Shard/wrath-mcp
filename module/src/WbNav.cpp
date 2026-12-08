@@ -199,7 +199,7 @@ namespace WbNav
     }
 
     bool OnIsland(dtNavMesh const* navMesh, dtQueryFilter const& filter, dtPolyRef startRef, dtPolyRef ref,
-        std::vector<dtPolyRef>* island)
+        std::vector<dtPolyRef>* island, std::vector<dtPolyRef>* reached)
     {
         if (!ref || ref == startRef)
             return false;
@@ -224,11 +224,13 @@ namespace WbNav
                 dtPoly const* np = nullptr;
                 if (dtStatusFailed(navMesh->getTileAndPolyByRef(next, &nt, &np)) || !filter.passFilter(next, nt, np))
                     continue;
-                if (next == startRef)
+                if (next == startRef || seen.size() + 1 >= ISLAND_MAX_POLYS)
+                {
+                    if (reached)
+                        reached->assign(seen.begin(), seen.end());
                     return false;
+                }
                 seen.insert(next);
-                if (seen.size() >= ISLAND_MAX_POLYS)
-                    return false;
                 open.push_back(next);
             }
         }
