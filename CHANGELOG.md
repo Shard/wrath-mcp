@@ -817,6 +817,30 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Fixed
 
+- A move crosses water to ground the mesh does not link to the start's.
+  The swims across unlinked water (below) started only from a body already
+  swimming and only toward water, so a character on the shore, or a ghost
+  back from the graveyard, asking for the Blackfathom instance portal's
+  ground from the coast was refused `path_incomplete` at every try: the
+  portal's ground and the temple pool's far side are one piece of the mesh,
+  the coast and the pool's near side another, and a slab lies on the pool
+  between them. When the mesh refuses a move because the point's polygon
+  lies on a closed island the start cannot reach, and that island has water
+  of its own, the move now walks into the water on the start's side, swims
+  across to the island's water (the straight line, or under what stands
+  across it, judged as every swim line is) and walks on to the point, as a
+  client's character does; a crossing is at most 25y, at most three are
+  tried, shortest first, and the mesh's refusal stands when none has every
+  leg clean. A ghost is swum as before (water walking is still not lived).
+  Audited as `move_swim` leg `bridge` with what the search cost (`costUs`).
+- A swimmer's `path_incomplete` and `target_off_mesh` hints name the water
+  and the shore, not a road, a ramp or a door. `WB_MOVE_RESULT` carries
+  `swimming` on the character's own move (the swim flag its own packets
+  carry; absent beside `mover` and after a port), `MoveResult` and
+  `moveToAsync`'s refusal carry `swimming: true` when it swims, and the
+  character's own movement flags (`state.self.fields` `moveFlags`) follow its
+  swim flag from each verdict, each landing (`WB_SELF_MOVE`) and each
+  same-map port, where they stayed as the login left them.
 - A swimmer goes under what stands across its line. The swim across water
   the mesh does not link (below) tried one straight line at the surface
   hold, and in Blackfathom's flooded temple that line is never clear: a slab

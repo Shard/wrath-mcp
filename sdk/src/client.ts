@@ -1244,6 +1244,11 @@ export type MoveResult =
       readonly mover?: string;
       /** The leg was flown (a flying mover's straight line), not walked over the mesh. */
       readonly flight?: boolean;
+      /**
+       * The character swims where the move left it (its own movement packets
+       * carry the swim flag). Absent on another unit's move and after a port.
+       */
+      readonly swimming?: true;
       readonly position: UnitPosition;
       readonly seq: number;
       readonly ts: number;
@@ -1277,6 +1282,7 @@ export type MoveResult =
       readonly moveId: number;
       readonly mover?: string;
       readonly flight?: boolean;
+      readonly swimming?: true;
       /** Where the character was on the old map when the portal took it. */
       readonly position: UnitPosition;
       readonly seq: number;
@@ -1301,6 +1307,7 @@ export type MoveResult =
       readonly moveId: number;
       readonly mover?: string;
       readonly flight?: boolean;
+      readonly swimming?: true;
       /** Where the character was when the teleport took it. */
       readonly position: UnitPosition;
       readonly seq: number;
@@ -1338,6 +1345,7 @@ export type MoveResult =
       readonly nearest?: undefined;
       readonly mover?: undefined;
       readonly flight?: undefined;
+      readonly swimming?: undefined;
       readonly swim?: undefined;
       /** Why the target resolved to nothing, and what to pass instead. */
       readonly hint: string;
@@ -1350,6 +1358,8 @@ export type MoveResult =
       readonly mover?: string;
       /** The leg was flown: a flying mover's straight line, judged against the client's own geometry. */
       readonly flight?: boolean;
+      /** The character swims where it stands (its own movement packets carry the swim flag), as on an arrival. */
+      readonly swimming?: true;
       readonly position: UnitPosition;
       readonly seq: number;
       readonly ts: number;
@@ -1457,7 +1467,7 @@ export const MOVE_HINTS: Readonly<Record<string, (point: MovePoint, data: MoveRe
     // Its distance is said across and up or down, never 2D alone: a road
     // directly over the point asked for is 0y away on the map and 16y up.
     const asked = `(${fmtXY(p)}, z ${p.z.toFixed(1)}) is not on walkable ground`;
-    const recover = "Pick a point on a road or floor, or where an NPC stands.";
+    const recover = d.swimming === true ? SWIMMER_RECOVER : "Pick a point on a road or floor, or where an NPC stands.";
     const n = d.nearest;
     if (n === undefined) return `${asked}. ${recover}`;
     if (n === null) return `${asked}, and nothing walkable lies within ${TARGET_NEAREST_RADIUS}y of it. ${recover}`;
@@ -1467,7 +1477,7 @@ export const MOVE_HINTS: Readonly<Record<string, (point: MovePoint, data: MoveRe
     if (across < 1) {
       return (
         `${asked}; walkable ground at this x,y is at z ${n.z.toFixed(1)}${vertical ? `, ${vertical}` : ""}. ` +
-        `Move to that z, or pick a point on a road or floor, or where an NPC stands.`
+        (d.swimming === true ? `Move to that z. ${SWIMMER_RECOVER}` : `Move to that z, or pick a point on a road or floor, or where an NPC stands.`)
       );
     }
     return (
@@ -1495,8 +1505,10 @@ export const MOVE_HINTS: Readonly<Record<string, (point: MovePoint, data: MoveRe
         `. Fly higher (a point well above the ground between) or around it, in a leg or two.`
       : `the walkable mesh has no continuous route to (${fmtXY(p)})` +
         (d.reachedPos ? `; it ends at reachedPos (${fmtXY(d.reachedPos)}, z ${d.reachedPos.z.toFixed(1)})${heightGap(d.reachedPos.z - p.z)}` : "") +
-        `. The module already tried one subdivision. Route around (a road, a ramp, a door) or approach from ` +
-        `another side.`,
+        (d.swimming === true
+          ? `. ${SWIMMER_ROUTE}`
+          : `. The module already tried one subdivision. Route around (a road, a ramp, a door) or approach from ` +
+            `another side.`),
   drop: (p, d) => {
     const edge = d.reachedPos ?? d.pos;
     if (d.surfaceZ !== undefined) return buriedFootHint(p, d, d.surfaceZ);
@@ -1535,6 +1547,20 @@ export const MOVE_HINTS: Readonly<Record<string, (point: MovePoint, data: MoveRe
     `stop() ended this move, called from within this run: by your own code, after another moveTo was refused, ` +
     `or at a snippet's time limit.`,
 };
+
+/**
+ * A swimmer's `path_incomplete` (`MoveResult.swimming`), in place of the
+ * land's road, ramp and door: a move swims by itself through the water it
+ * meets, so the way on is the shore. Proposed wording, for the operator's
+ * approval.
+ */
+const SWIMMER_ROUTE =
+  "You are swimming, and moveTo swims through the water it meets: swim to where the shore meets the water and " +
+  "walk on from there, or try another stretch of shore.";
+
+/** A swimmer's `target_off_mesh`, in place of the land's road or floor. Proposed wording. */
+const SWIMMER_RECOVER =
+  "You are swimming: pick a point in open water, on or under the surface, which moveTo swims to, or one on the shore.";
 
 /** The wire's door as the result carries it: the fields it names, nothing the wire may add. */
 function moveDoor(d: NonNullable<MoveResultData["door"]>): MoveDoor {
@@ -2248,6 +2274,8 @@ export type MoveToAsyncResponse =
       readonly reachedPos?: Point3;
       /** `path_incomplete` at a door the server holds shut, as `MoveResult.door`. */
       readonly door?: MoveDoor;
+      /** The character swims where it stands, as `MoveResult.swimming`. */
+      readonly swimming?: true;
       readonly hint?: string;
     }
   | { readonly ok: false; readonly status: "dead" | "unknown_target"; readonly hint: string; readonly action?: undefined; readonly moveId?: undefined };
@@ -6197,6 +6225,7 @@ export class WrathClient {
             status,
             ...(r !== undefined ? { reachedPos: { x: r.x, y: r.y, z: r.z } } : {}),
             ...(verdict.door !== undefined ? { door: moveDoor(verdict.door) } : {}),
+            ...(verdict.swimming === true ? { swimming: true as const } : {}),
             ...(hint !== undefined ? { hint } : {}),
           };
         }
@@ -10068,7 +10097,8 @@ export class WrathClient {
       ...(data.pathLength !== undefined ? { pathLength: data.pathLength } : {}),
       ...(data.mover !== undefined ? { mover: data.mover } : {}),
       ...(data.flight === true ? { flight: true } : {}),
-    } as const;
+      ...(data.swimming === true ? { swimming: true as const } : {}),
+    };
     if (status === "arrived") {
       // A portal this walk crossed that refused a ghost: the arrival is the
       // walk's, and the refusal rides its hint (the harness block has it too).
