@@ -26,7 +26,7 @@ const DOOR_ENTRY = 40211;
 const data = (autoCloseMs: number) => [0, 0, autoCloseMs, ...Array<number>(21).fill(0)];
 
 /** The door within reach, at `goState` 1 (shut) unless said otherwise. */
-const doorCreate = (goState = 1) =>
+const doorCreate = (goState = 1, goType = 0, goFlags = 0x20) =>
   frame(20, "SMSG_UPDATE_OBJECT", {
     blocks: 1,
     objects: [
@@ -35,12 +35,12 @@ const doorCreate = (goState = 1) =>
         guid: DOOR_GUID,
         objectType: "gameObject",
         pos: { x: -1233, y: 987.25, z: 42.125, o: 0 },
-        fields: { entry: DOOR_ENTRY, goType: 0, goFlags: 0x20, goState },
+        fields: { entry: DOOR_ENTRY, goType, goFlags, goState },
       },
     ],
   });
-const doorQuery = (extra: Record<string, unknown> = { data: data(3000) }) =>
-  frame(21, "SMSG_GAMEOBJECT_QUERY_RESPONSE", { entry: DOOR_ENTRY, found: true, name: "Ember Gate", type: 0, displayId: 413, castBarCaption: "", ...extra });
+const doorQuery = (extra: Record<string, unknown> = { data: data(3000) }, type = 0) =>
+  frame(21, "SMSG_GAMEOBJECT_QUERY_RESPONSE", { entry: DOOR_ENTRY, found: true, name: "Ember Gate", type, displayId: 413, castBarCaption: "", ...extra });
 const doorState = (seq: number, goState: number) =>
   frame(seq, "SMSG_UPDATE_OBJECT", { blocks: 1, objects: [{ update: "values", guid: DOOR_GUID, fields: { goState } }] });
 const party = frame(22, "SMSG_GROUP_LIST", {
@@ -170,5 +170,64 @@ describe("a move stopped at a shut door says when it closes again", () => {
     expect(r.hint).toEndWith(`Open it with interact("${DOOR_GUID}") (it closes again after 3s), or find what opens it.`);
     client.close();
     await stub.stop();
+  });
+});
+
+describe("a door held open by an earlier use", () => {
+  test("is answered at once from the state the client holds: open, and the use changed nothing", async () => {
+    // GO_FLAG_IN_USE (0x01) on an open door: the core ignores a use until its auto-close time resets it.
+    const started = Date.now();
+    const { r } = await use([doorCreate(0, 0, 0x21), doorQuery()]);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(r).toMatchObject({
+      open: true,
+      autoCloseMs: 3000,
+      note: '"Ember Gate" is open already, held by an earlier use, so your use changed nothing; go through before it closes again',
+    });
+  });
+});
+
+describe("interact on a button says how it stands after the use", () => {
+  const button = (goState = 1, goFlags = 0x20) => [doorCreate(goState, 1, goFlags), doorQuery({ data: data(3000) }, 1)];
+
+  test("pressed: open, and when it resets", async () => {
+    const { r } = await use(button(), 0);
+    expect(r).toMatchObject({ open: true, autoCloseMs: 3000, note: '"Ember Gate" is pressed now; it resets on its own after 3s' });
+  });
+
+  test("held pressed by an earlier use: answered at once", async () => {
+    const { r } = await use(button(0, 0x21));
+    expect(r).toMatchObject({ open: true, note: '"Ember Gate" is pressed already, held by an earlier use, so your use changed nothing' });
+  });
+
+  test("unpressed and unchanged: said as such", async () => {
+    const { r } = await use(button());
+    expect(r).toMatchObject({ open: false, note: '"Ember Gate" still shows unpressed after your use' });
+  });
+});
+
+describe("a door's or a button's row carries open", () => {
+  const rowAfter = async (world: unknown[]) => {
+    const stub = startStub({ onConnect: () => frames([...loginSequence, selfCreate, ...(world as never[])]) });
+    const client = await inWorld(stub, (world[world.length - 1] as { seq: number }).seq);
+    const row = client.state.units({ type: "gameObject" }).find((u) => u.guid === DOOR_GUID);
+    client.close();
+    await stub.stop();
+    return row;
+  };
+
+  test("a shut door reads false, an open one true, a pressed button true", async () => {
+    expect((await rowAfter([doorCreate(1), doorQuery()]))?.open).toBe(false);
+    expect((await rowAfter([doorCreate(0), doorQuery()]))?.open).toBe(true);
+    expect((await rowAfter([doorCreate(0, 1), doorQuery({}, 1)]))?.open).toBe(true);
+  });
+
+  test("anything else, or a door whose state was not seen, has none", async () => {
+    expect((await rowAfter([doorCreate(1, 3), doorQuery({}, 3)]))?.open).toBeUndefined();
+    const unseen = frame(20, "SMSG_UPDATE_OBJECT", {
+      blocks: 1,
+      objects: [{ update: "create", guid: DOOR_GUID, objectType: "gameObject", pos: { x: -1233, y: 987.25, z: 42.125, o: 0 }, fields: { entry: DOOR_ENTRY, goType: 0 } }],
+    });
+    expect((await rowAfter([unseen, doorQuery()]))?.open).toBeUndefined();
   });
 });
