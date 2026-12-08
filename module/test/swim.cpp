@@ -405,6 +405,14 @@ static void Bridging()
         Check(Swim::NearestAcross<int>(nearestFrom(12.0f, 0.0f), island, [] { return true; }, fresh, none, 8, &across, &stepped)
                 == Swim::Pairing::Spent && floods == 0,
             "a spent budget floods nothing more");
+        fresh = { 100, 101 };
+        none.clear();
+        floods = 0;
+        stepped = 0;
+        Check(Swim::NearestAcross<int>(nearestFrom(12.0f, 0.0f), island, [&] { return floods >= 1; }, fresh, none, 8, &across, &stepped)
+                    == Swim::Pairing::Spent
+                && floods == 1 && stepped == 1 && fresh.count(200),
+            "a budget spent after a step ends the look there, the sliver found still barred");
     }
 
     // Walk to the water, swim across (down, over, up), walk on.

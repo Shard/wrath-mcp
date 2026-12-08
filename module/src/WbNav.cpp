@@ -204,13 +204,14 @@ namespace WbNav
         if (!ref || ref == startRef)
             return false;
         // Breadth-first over the polygons' links, through the polygons the
-        // filter lets a path enter, as findPath would expand them.
+        // filter lets a path enter, as findPath would expand them: nearest
+        // first (a queue, read by a cursor), so the polygons a capped flood
+        // hands back in `reached` are those round `ref`.
         std::vector<dtPolyRef> open{ ref };
         std::unordered_set<dtPolyRef> seen{ ref };
-        while (!open.empty())
+        for (size_t head = 0; head < open.size(); ++head)
         {
-            dtPolyRef cur = open.back();
-            open.pop_back();
+            dtPolyRef cur = open[head];
             dtMeshTile const* tile = nullptr;
             dtPoly const* poly = nullptr;
             if (dtStatusFailed(navMesh->getTileAndPolyByRef(cur, &tile, &poly)))

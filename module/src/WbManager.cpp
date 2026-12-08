@@ -4797,7 +4797,10 @@ namespace WrathBench
         for (size_t i : order)
         {
             if (spent())
+            {
+                a.Add("stepped", stepped);
                 return finish("refused", "budget", 0);
+            }
             dtPolyRef nearRef = 0;
             float nearPt[3] = { 0.0f, 0.0f, 0.0f };
             Swim::Pairing const across = Swim::NearestAcross<dtPolyRef>(
