@@ -21,6 +21,7 @@
 
 #include <cstdint>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace WbNav
@@ -158,6 +159,16 @@ namespace WbNav
     // counts them.
     bool NearestReachable(dtNavMesh const* navMesh, dtNavMeshQuery const* query, dtPolyRef startRef,
         float const* point, float const* extents, dtPolyRef* refOut, float* pointOut, uint32_t* islands = nullptr);
+
+    // The water polygons of `polys` (NAV_WATER), each with its centre, the
+    // mean of its vertices (Detour order, 3 floats a polygon, in `centres`).
+    void WaterPolys(dtNavMesh const* navMesh, std::vector<dtPolyRef> const& polys, std::vector<dtPolyRef>& refs,
+        std::vector<float>& centres);
+
+    // The point of the mesh's water (NAV_WATER) nearest `point` within
+    // `extents` (Detour's findNearestPoly) on no polygon of `barred`.
+    bool NearestWater(dtNavMeshQuery const* query, float const* point, float const* extents,
+        std::unordered_set<dtPolyRef> const& barred, dtPolyRef* refOut, float* pointOut);
 
     // The start level a move plans from when the polygon the core picks for
     // the start (`startRef`, CorePolyAt) is on a closed island that does not

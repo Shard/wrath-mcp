@@ -4665,6 +4665,189 @@ namespace WrathBench
         return true;
     }
 
+    // How Bridge looks for a way across: a crossing is at most BRIDGE_YARDS
+    // across, between water polygons within BRIDGE_HEIGHT of each other up
+    // or down; at most BRIDGE_MAX_WATER of the island's water polygons are
+    // looked across from (those nearest the start), and at most
+    // BRIDGE_MAX_TRIES crossings, shortest first and BRIDGE_APART yards apart
+    // at an end, are judged and walked. A search costs the world thread an
+    // island flood, a nearest-polygon query a water polygon, and per crossing
+    // tried a flood, the swim's line-of-sight samples and two mesh routes.
+    static constexpr float BRIDGE_YARDS = 25.0f;
+    static constexpr float BRIDGE_HEIGHT = 4.0f;
+    static constexpr size_t BRIDGE_MAX_WATER = 128;
+    static constexpr size_t BRIDGE_MAX_TRIES = 3;
+    static constexpr float BRIDGE_APART = 4.0f;
+
+    // A move to ground the mesh does not link to the start's (Swim::Bridges,
+    // PROTOCOL.md, move_to "Under the surface"): the mesh refused it as
+    // path_incomplete because the point's polygon is on a closed island the
+    // start cannot reach (WbNav::OnIsland), and the island has water of its
+    // own. A client's character walks into the water on its own side, swims
+    // to the island's water, climbs out and walks on. So: for the island's
+    // water polygons, the nearest water of the mesh within BRIDGE_YARDS that
+    // is not the island's (WbNav::NearestWater) is a way across
+    // (Swim::Shore); the shortest few (Swim::Shortest) are tried, each
+    // judged in order of cost — its near side reachable from the start (not
+    // an island of its own), both ends in water deep enough to swim, the
+    // swim from the surface hold on the near side to the hold on the far
+    // side clear on the line or under what stands across it (Swim::Cross,
+    // as SwimAcross judges it), the mesh's route from where the body is to
+    // the near side, and from the far side's hold to the point. The first
+    // whose every leg is clean (no refusal, no ledge, no shut door; the walk
+    // to the near side ending there) is the move, its legs joined
+    // (Swim::Join, the swim's segments swum as lines, the walks as the
+    // mesh's routes are, swum at the surface where they cross water); the
+    // whole route is judged against shut doors after, as every route is.
+    // Otherwise the mesh's refusal stands, and the same refusal from the same
+    // start polygon is not searched again unless forced (a ledge on a leg is
+    // walked only with force; BenchSession::bridgeMissStart). The character's
+    // own walk only.
+    bool Manager::SwimBridge(BenchSession& s, Unit* mover, float x, float y, float z, bool unitTarget, bool force,
+        PathResolve& out, Json::Writer& a)
+    {
+        if (!out.status || std::strcmp(out.status, "path_incomplete") != 0 || out.hasDoor || out.swim)
+            return false;
+        float const height = mover->GetCollisionHeight();
+        WbVec const start{ mover->GetPositionX(), mover->GetPositionY(), mover->GetPositionZ() };
+        bool const startBelow = Swim::Below(LiquidAt(mover, start.x, start.y, start.z), start.z, height);
+        if (!Swim::Bridges(true, out.islandPolys > 0, startBelow))
+            return false;
+        auto& mmap = mover->GetMap()->GetMapCollisionData().GetMMapData();
+        dtNavMesh const* navMesh = mmap.GetNavMesh();
+        dtNavMeshQuery const* query = mmap.GetNavMeshQuery();
+        if (!navMesh || !query)
+            return false;
+        auto const t0 = std::chrono::steady_clock::now();
+        auto costUs = [&] {
+            return (int64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+        };
+        ExcludePolysFilter const base;
+        dtPolyRef const startRef = MoverStartPoly(mover, query);
+        float endPt[3] = { y, z, x };
+        dtPolyRef const endRef = CorePolyAt(query, base, endPt, nullptr);
+        std::vector<dtPolyRef> island;
+        if (!startRef || !endRef || !WbNav::OnIsland(navMesh, base, startRef, endRef, &island))
+            return false;
+        uint64_t const islandKey = uint64_t(*std::min_element(island.begin(), island.end()));
+        std::vector<dtPolyRef> water;
+        std::vector<float> centres;
+        WbNav::WaterPolys(navMesh, island, water, centres);
+        if (water.empty())
+            return false;
+        a.Add("leg", "bridge").Add("meshStatus", out.status).Add("islandPolys", (uint64_t)island.size())
+            .Add("waterPolys", (uint64_t)water.size());
+        if (!force && s.bridgeMissStart == uint64_t(startRef) && s.bridgeMissIsland == islandKey)
+        {
+            a.Add("outcome", "known").Add("costUs", costUs());
+            return true;
+        }
+
+        // The island's water nearest the start first, at most BRIDGE_MAX_WATER.
+        std::vector<size_t> order(water.size());
+        for (size_t i = 0; i < order.size(); ++i)
+            order[i] = i;
+        auto away = [&](size_t i) {
+            float const dx = centres[i * 3 + 2] - start.x, dy = centres[i * 3] - start.y;
+            return dx * dx + dy * dy;
+        };
+        std::stable_sort(order.begin(), order.end(), [&](size_t i, size_t j) { return away(i) < away(j); });
+        if (order.size() > BRIDGE_MAX_WATER)
+            order.resize(BRIDGE_MAX_WATER);
+        std::unordered_set<dtPolyRef> const barred(island.begin(), island.end());
+        float const extents[3] = { BRIDGE_YARDS, BRIDGE_HEIGHT, BRIDGE_YARDS };
+        std::vector<Swim::Shore> shores;
+        for (size_t i : order)
+        {
+            dtPolyRef nearRef = 0;
+            float nearPt[3] = { 0.0f, 0.0f, 0.0f };
+            if (!WbNav::NearestWater(query, &centres[i * 3], extents, barred, &nearRef, nearPt))
+                continue;
+            float farPt[3] = { 0.0f, 0.0f, 0.0f };
+            if (dtStatusFailed(query->closestPointOnPoly(water[i], nearPt, farPt, nullptr)))
+                continue;
+            Swim::Shore shore;
+            shore.near = { nearPt[2], nearPt[0], nearPt[1] };
+            shore.far = { farPt[2], farPt[0], farPt[1] };
+            shore.yards = std::sqrt((shore.far.x - shore.near.x) * (shore.far.x - shore.near.x)
+                + (shore.far.y - shore.near.y) * (shore.far.y - shore.near.y));
+            shore.key = uint64_t(nearRef);
+            if (shore.yards <= BRIDGE_YARDS)
+                shores.push_back(shore);
+        }
+        std::vector<Swim::Shore> const tries = Swim::Shortest(shores, BRIDGE_MAX_TRIES, BRIDGE_APART);
+        a.Add("shores", (uint64_t)shores.size());
+
+        char const* why = "no_shore";
+        uint32 tried = 0;
+        std::unordered_map<uint64_t, bool> reachable;
+        for (Swim::Shore const& t : tries)
+        {
+            ++tried;
+            auto it = reachable.find(t.key);
+            if (it == reachable.end())
+                it = reachable.emplace(t.key, !WbNav::OnIsland(navMesh, base, startRef, dtPolyRef(t.key), nullptr)).first;
+            if (!it->second)
+            {
+                why = "near_island";
+                continue;
+            }
+            Swim::Liquid const atNear = LiquidAtRoute(mover, t.near.x, t.near.y, t.near.z);
+            Swim::Liquid const atFar = LiquidAtRoute(mover, t.far.x, t.far.y, t.far.z);
+            if (!Swim::Deep(atNear, height) || !Swim::Deep(atFar, height))
+            {
+                why = "shallow";
+                continue;
+            }
+            WbVec const from{ t.near.x, t.near.y, Swim::HoldZ(atNear, height) };
+            WbVec const to{ t.far.x, t.far.y, Swim::HoldZ(atFar, height) };
+            Swim::Crossing const c = Swim::Cross(from, to, Swim::UnderZ(atNear, atFar, height),
+                [&](WbVec const& p, WbVec const& q) { return PlanSwim(mover, p, q); });
+            if (!c.clear)
+            {
+                why = "line";
+                continue;
+            }
+            PathResolve walk = ResolvePath(mover, t.near.x, t.near.y, t.near.z, false, nullptr, nullptr, force);
+            if (walk.status || walk.points.empty() || walk.hasEndReachable
+                || std::hypot(walk.points.back().x - t.near.x, walk.points.back().y - t.near.y) > Swim::ARRIVE_YARDS)
+            {
+                why = walk.status ? walk.status : "walk_short";
+                continue;
+            }
+            PathResolve on = ResolvePath(mover, x, y, z, unitTarget, nullptr, nullptr, force, nullptr, &to);
+            if (on.status || on.points.empty() || on.hasEndReachable)
+            {
+                why = on.status ? on.status : "on_short";
+                continue;
+            }
+            PathResolve r;
+            Swim::Join(r.points, r.swimSegs, walk.points, walk.swimSegs, 1);
+            std::vector<WbVec> const swim = c.under ? std::vector<WbVec>{ from, c.down, c.over, to } : std::vector<WbVec>{ from, to };
+            Swim::Join(r.points, r.swimSegs, swim, std::vector<uint8_t>(swim.size() - 1, 1), 1);
+            Swim::Join(r.points, r.swimSegs, on.points, on.swimSegs, 1);
+            r.hasMeshZ = on.hasMeshZ;
+            r.meshZ = on.meshZ;
+            r.meshPoints = walk.meshPoints + on.meshPoints;
+            r.waterPoints = walk.waterPoints + on.waterPoints;
+            out = std::move(r);
+            a.Add("outcome", "ok").Add("tried", tried).Add("pointCount", (uint64_t)out.points.size())
+                .Raw("near", Json::Writer().Add("x", (double)from.x).Add("y", (double)from.y).Add("z", (double)from.z).Str())
+                .Raw("far", Json::Writer().Add("x", (double)to.x).Add("y", (double)to.y).Add("z", (double)to.z).Str());
+            if (c.under)
+                a.Add("underZ", (double)c.down.z);
+            a.Add("costUs", costUs());
+            return true;
+        }
+        if (!force)
+        {
+            s.bridgeMissStart = uint64_t(startRef);
+            s.bridgeMissIsland = islandKey;
+        }
+        a.Add("outcome", "refused").Add("tried", tried).Add("reason", why).Add("costUs", costUs());
+        return true;
+    }
+
     void Manager::FinishMove(BenchSession& s, char const* status)
     {
         MoveState& m = s.move;
@@ -4694,6 +4877,11 @@ namespace WrathBench
             w.AddGuid("mover", m.moverGuid);
         if (m.flying)
             w.Add("flight", true);
+        // The character's own swim state as the walk left it (`swimming`):
+        // the flag its own packets carried at the end. Not after a port,
+        // which put the body somewhere the walk never was.
+        if (!m.moverGuid && player && std::strcmp(status, "transferred") != 0 && std::strcmp(status, "teleported") != 0)
+            w.Add("swimming", m.swimming);
         m.moverGuid = 0;
         m.flying = false;
         m.swimSegs.clear();
@@ -4791,9 +4979,15 @@ namespace WrathBench
             EmitEvent(*s, "WB_MOVE_RESULT", 0xFF01, w.Str());
             return;
         }
+        // A verdict on the character's own move says whether it swims
+        // (`swimming`): the swim flag its own packets carry, as the server
+        // records the last one sent (Player::IsInWater), which a client knows
+        // of itself. Another unit's move names the unit instead.
         auto addMover = [&](Json::Writer& w) {
             if (mover != player)
                 w.AddGuid("mover", mover->GetGUID().GetRawValue());
+            else
+                w.Add("swimming", player->IsInWater());
         };
 
         // A body in the air on an arc (a fall that a lost can-fly left,
@@ -4815,6 +5009,7 @@ namespace WrathBench
                 ack->Answer({200, Json::Writer().Add("ok", true).Add("action", "move_to").Add("moveId", moveId).Str()});
                 Json::Writer w;
                 w.Add("moveId", moveId).Add("status", early);
+                addMover(w);
                 w.Raw("pos", PosJson(mover->GetPositionX(), mover->GetPositionY(), mover->GetPositionZ(), mover->GetOrientation()));
                 EmitEvent(*s, "WB_MOVE_RESULT", 0xFF01, w.Str());
                 return;
@@ -5027,8 +5222,12 @@ namespace WrathBench
                 {
                     r = ResolvePath(mover, x, y, z, !guid.empty(), &usedGroundZ, &groundZ, force, &usedMeshZ);
                     // A swimmer the mesh refused water it could swim to (its
-                    // water's pieces unlinked): the straight line across.
+                    // water's pieces unlinked): the straight line across. Ground
+                    // the mesh does not link to the start's, across water: the
+                    // walk in, the swim across and the walk on.
                     if (mover == player && SwimAcross(mover, x, y, z, r, swimAudit))
+                        Audit(*s, "action", swimAudit.Str());
+                    else if (mover == player && SwimBridge(*s, mover, x, y, z, !guid.empty(), force, r, swimAudit))
                         Audit(*s, "action", swimAudit.Str());
                 }
                 if (usedGroundZ)

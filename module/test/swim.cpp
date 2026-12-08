@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <vector>
 
 using namespace WrathBench;
 
@@ -283,6 +284,42 @@ static void Crossings()
     Check(!c.clear && lines == 1, "with no depth to go under at, the surface line's refusal stands");
 }
 
+// The crossing to ground the mesh does not link: who tries it, which
+// crossings, and the route its legs make.
+static void Bridging()
+{
+    Check(Swim::Bridges(true, true, false), "a refused move to an island's ground, from above the surface, crosses");
+    Check(!Swim::Bridges(false, true, false), "a route the mesh has needs no crossing");
+    Check(!Swim::Bridges(true, false, false), "nor does a refusal whose point the start's own mesh holds");
+    Check(!Swim::Bridges(true, true, true), "a body under the surface plans its own legs");
+
+    // Three ways across a temple pool, one of them twice, and a long one.
+    std::vector<Swim::Shore> shores{
+        { { 0.0f, 0.0f, 0.0f }, { 30.0f, 0.0f, 0.0f }, 30.0f },
+        { { 0.0f, 10.0f, 0.0f }, { 12.0f, 10.0f, 0.0f }, 12.0f },
+        { { 0.5f, 10.5f, 0.0f }, { 12.5f, 10.0f, 0.0f }, 12.1f },
+        { { 0.0f, 20.0f, 0.0f }, { 17.0f, 20.0f, 0.0f }, 17.0f },
+    };
+    std::vector<Swim::Shore> kept = Swim::Shortest(shores, 2, 4.0f);
+    Check(kept.size() == 2 && Near(kept[0].yards, 12.0f) && Near(kept[1].yards, 17.0f),
+        "the shortest crossings first, the same one never twice, at most the cap");
+    kept = Swim::Shortest(shores, 8, 4.0f);
+    Check(kept.size() == 3 && Near(kept[2].yards, 30.0f), "every other crossing under a higher cap");
+
+    // Walk to the water, swim across (down, over, up), walk on.
+    std::vector<WbVec> points;
+    std::vector<uint8_t> segs;
+    Swim::Join(points, segs, { { 0, 0, 5 }, { 4, 0, 3 }, { 8, 0, 1 } }, {}, 1);
+    Check(points.size() == 3 && segs.size() == 2 && segs[0] == 0 && segs[1] == 0, "the walk to the water is walked");
+    Swim::Join(points, segs, { { 8, 0, 0.5f }, { 8, 0, -2 }, { 20, 0, -2 }, { 20, 0, 0.5f } }, { 1, 1, 1 }, 1);
+    Check(points.size() == 7 && segs.size() == 6 && segs[2] == 1 && segs[5] == 1,
+        "the crossing is swum, joined to the walk by a swum segment from the route's end to the hold");
+    Swim::Join(points, segs, { { 20, 0, 0.5f }, { 24, 0, 2 }, { 30, 0, 4 } }, {}, 1);
+    Check(points.size() == 9 && segs.size() == 8 && segs[6] == 0 && segs[7] == 0,
+        "the walk on starts where the swim ends, and is walked");
+    Check(segs.size() + 1 == points.size(), "one flag a segment");
+}
+
 int main()
 {
     Depths();
@@ -292,6 +329,7 @@ int main()
     Surfaces();
     Lines();
     Crossings();
+    Bridging();
     if (failures == 0)
         std::printf("ok\n");
     return failures;
