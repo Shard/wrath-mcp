@@ -3,8 +3,10 @@
  * verdict on the character's own move says whether it swims, the result
  * carries it, the land's road, ramp and door advice gives way to the shore
  * for a swimmer, and the character's own movement flags follow its swim
- * flag. Frames are hand-written from module/PROTOCOL.md's tables; names and
- * positions are invented.
+ * flag. Frames are hand-written from module/PROTOCOL.md's tables; the
+ * character's name is invented, the positions are the Blackfathom temple
+ * pool's and the instance portal's ground on the coast (ids and coordinates
+ * only).
  */
 import { describe, expect, test } from "bun:test";
 
@@ -159,6 +161,17 @@ describe("a swimmer's moves", () => {
     await client.events.waitFor((e) => e.seq === 90, { timeout: 2000 });
     expect(ownFlags(client)).toBe(SWIM_FLAG);
     push(stub, frame(91, "WB_SELF_MOVE", { opcode: "MSG_MOVE_FALL_LAND", cause: "jump", pos: { ...pos, z: -7 }, fromZ: -7 }));
+    await client.events.waitFor((e) => e.seq === 91, { timeout: 2000 });
+    expect(ownFlags(client)).toBe(0);
+    client.close();
+    await stub.stop();
+  });
+
+  test("a far port, a release to a graveyard on another map, clears the swim flag", async () => {
+    const stub = startStub({ onConnect: () => frames([...loginSequence, selfCreate]) });
+    const client = await inWorld(stub, selfCreate.seq);
+    push(stub, frame(90, "WB_SELF_MOVE", { opcode: "MSG_MOVE_START_SWIM", cause: "jump", pos, fromZ: -15 }));
+    push(stub, frame(91, "SMSG_NEW_WORLD", { map: 1, x: 4291.3, y: 97.0, z: 43.1, o: 0 }));
     await client.events.waitFor((e) => e.seq === 91, { timeout: 2000 });
     expect(ownFlags(client)).toBe(0);
     client.close();

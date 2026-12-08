@@ -4046,6 +4046,12 @@ export class StateCache {
         // a map change; the next control update says the rest.
         this.self.control = undefined;
         this.self.vehicle = undefined;
+        // A far port starts the character's movement over where it lands:
+        // not swimming until its own packets say so again. A login's create
+        // block seeds the flags whole.
+        if (event.opcode === "SMSG_NEW_WORLD" && this.self.fields.get("moveFlags") !== undefined) {
+          this.setOwnSwimFlag(false, event.seq, event.ts);
+        }
         return;
       }
       case "SMSG_TRANSFER_PENDING": {

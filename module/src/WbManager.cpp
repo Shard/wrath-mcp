@@ -4792,8 +4792,11 @@ namespace WrathBench
                 why = "near_island";
                 continue;
             }
-            Swim::Liquid const atNear = LiquidAtRoute(mover, t.near.x, t.near.y, t.near.z);
-            Swim::Liquid const atFar = LiquidAtRoute(mover, t.far.x, t.far.y, t.far.z);
+            // Read a yard under each shore point: the mesh's water lies on the
+            // surface, where a read can fall either side of the level, and
+            // water deep enough to swim is deeper than that.
+            Swim::Liquid const atNear = LiquidAtRoute(mover, t.near.x, t.near.y, t.near.z - 1.0f);
+            Swim::Liquid const atFar = LiquidAtRoute(mover, t.far.x, t.far.y, t.far.z - 1.0f);
             if (!Swim::Deep(atNear, height) || !Swim::Deep(atFar, height))
             {
                 why = "shallow";
