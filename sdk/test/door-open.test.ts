@@ -91,6 +91,40 @@ async function untilAction(stub: StubServer, action: string, count = 1): Promise
 const lockedStub = (onConnect: () => string[]) =>
   startStub({ onConnect, failAction: (a) => (a === "interact" ? json(LOCKED, 409) : undefined) });
 
+describe("useItem of a key aimed at a door waits out the key's cast", () => {
+  test("the door opening: open, and the same note interact gives", async () => {
+    const stub = startStub({ onConnect: () => frames(withKey()) });
+    const client = await inWorld(stub, keyQuery.seq);
+    let settled = false;
+    const pending = client.useItem("Brass Vault Key", DOOR_GUID).finally(() => (settled = true));
+    await untilAction(stub, "use_item");
+    push(stub, start(90, KEY_SPELL));
+    await Bun.sleep(20);
+    // The cast has begun and not ended: the call has not answered yet.
+    expect(settled).toBe(false);
+    push(stub, go(91, KEY_SPELL));
+    push(stub, doorState(92, 0));
+    expect(await pending).toMatchObject({ ok: true, action: "use_item", open: true, note: OPEN_NOTE });
+    expect(stub.actions.find((a) => a.action === "use_item")).toMatchObject({ bag: 255, slot: KEYRING_SLOT, targetGuid: DOOR_GUID });
+    client.close();
+    await stub.stop();
+  });
+
+  test("an interrupt: cast_failed with the hint, tallied for useItem", async () => {
+    const stub = startStub({ onConnect: () => frames(withKey()) });
+    const client = await inWorld(stub, keyQuery.seq);
+    const pending = client.useItem("Brass Vault Key", DOOR_GUID);
+    await untilAction(stub, "use_item");
+    push(stub, start(90, KEY_SPELL, 5000));
+    push(stub, failure(91, KEY_SPELL, INTERRUPTED));
+    const r = await pending;
+    expect(r).toMatchObject({ ok: false, status: "cast_failed", spellId: KEY_SPELL, reason: "interrupted" });
+    expect(client.drainActionHints()).toMatchObject([{ action: "useItem", status: "cast_failed" }]);
+    client.close();
+    await stub.stop();
+  });
+});
+
 describe("interact with a carried key waits out the key's cast", () => {
   test("the door opening: open, and a note that it closes again", async () => {
     const stub = lockedStub(() => frames(withKey()));
