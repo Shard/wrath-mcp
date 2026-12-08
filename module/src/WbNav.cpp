@@ -199,18 +199,19 @@ namespace WbNav
     }
 
     bool OnIsland(dtNavMesh const* navMesh, dtQueryFilter const& filter, dtPolyRef startRef, dtPolyRef ref,
-        std::vector<dtPolyRef>* island)
+        std::vector<dtPolyRef>* island, std::vector<dtPolyRef>* reached)
     {
         if (!ref || ref == startRef)
             return false;
         // Breadth-first over the polygons' links, through the polygons the
-        // filter lets a path enter, as findPath would expand them.
+        // filter lets a path enter, as findPath would expand them: nearest
+        // first (a queue, read by a cursor), so the polygons a capped flood
+        // hands back in `reached` are those round `ref`.
         std::vector<dtPolyRef> open{ ref };
         std::unordered_set<dtPolyRef> seen{ ref };
-        while (!open.empty())
+        for (size_t head = 0; head < open.size(); ++head)
         {
-            dtPolyRef cur = open.back();
-            open.pop_back();
+            dtPolyRef cur = open[head];
             dtMeshTile const* tile = nullptr;
             dtPoly const* poly = nullptr;
             if (dtStatusFailed(navMesh->getTileAndPolyByRef(cur, &tile, &poly)))
@@ -224,11 +225,13 @@ namespace WbNav
                 dtPoly const* np = nullptr;
                 if (dtStatusFailed(navMesh->getTileAndPolyByRef(next, &nt, &np)) || !filter.passFilter(next, nt, np))
                     continue;
-                if (next == startRef)
+                if (next == startRef || seen.size() + 1 >= ISLAND_MAX_POLYS)
+                {
+                    if (reached)
+                        reached->assign(seen.begin(), seen.end());
                     return false;
+                }
                 seen.insert(next);
-                if (seen.size() >= ISLAND_MAX_POLYS)
-                    return false;
                 open.push_back(next);
             }
         }

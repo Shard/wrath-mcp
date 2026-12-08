@@ -14,10 +14,12 @@
 
 #include "WbSwim.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -308,6 +310,111 @@ static void Bridging()
     kept = Swim::Shortest(shores, 8, 4.0f);
     Check(kept.size() == 3 && Near(kept[2].yards, 30.0f), "every other crossing under a higher cap");
 
+    // The pairing across a pool with a slab lying on it, the mesh's water in
+    // pieces: the island's side (polygons 100, 101 at x 12) and the start's
+    // side (1, 2 at x 2) with slivers under the slab's edge between them,
+    // nearer the island's water than the start's side is: one of two
+    // polygons (200, 201 at x 10.5) and one alone (300). The start's side is
+    // one piece with dry land beside it (polygon 3), whichever the body
+    // starts on, the water or the ledge.
+    struct Piece
+    {
+        int ref;
+        float x, y;
+        int part;
+    };
+    std::vector<Piece> const pool{
+        { 1, 2.0f, 0.0f, 0 }, { 2, 2.0f, 5.0f, 0 }, { 3, -4.0f, 0.0f, 0 },
+        { 100, 12.0f, 0.0f, 1 }, { 101, 12.0f, 5.0f, 1 },
+        { 200, 10.5f, 0.0f, 2 }, { 201, 10.5f, 5.0f, 2 }, { 300, 11.0f, 20.0f, 3 },
+    };
+    auto partOf = [&](int ref) {
+        for (Piece const& p : pool)
+            if (p.ref == ref)
+                return p.part;
+        return -1;
+    };
+    for (int startRef : { 1, 3 })
+    {
+        int const startPart = partOf(startRef);
+        int floods = 0;
+        std::vector<int> flooded;
+        auto nearestFrom = [&](float x, float y) {
+            return [&pool, x, y](std::unordered_set<int> const& barred, int* ref) {
+                float best = 25.0f * 25.0f;
+                *ref = 0;
+                for (Piece const& p : pool)
+                {
+                    float const d = (p.x - x) * (p.x - x) + (p.y - y) * (p.y - y);
+                    if (p.ref != 3 && !barred.count(p.ref) && d <= best)
+                    {
+                        best = d;
+                        *ref = p.ref;
+                    }
+                }
+                return *ref != 0;
+            };
+        };
+        auto island = [&](int ref, std::vector<int>& closed, std::vector<int>& open) {
+            ++floods;
+            flooded.push_back(ref);
+            int const part = partOf(ref);
+            for (Piece const& p : pool)
+                if (p.part == part)
+                    (part == startPart ? open : closed).push_back(p.ref);
+            return part != startPart;
+        };
+        auto never = [] { return false; };
+        std::unordered_set<int> barred{ 100, 101 }, reached;
+        uint32_t stepped = 0;
+        int across = 0;
+
+        // As the pairing was: the nearest water alone, a sliver, dropped.
+        std::unordered_set<int> once = barred, onceReached;
+        Check(Swim::NearestAcross<int>(nearestFrom(12.0f, 0.0f), island, never, once, onceReached, 0, &across, &stepped)
+                == Swim::Pairing::None && stepped == 1,
+            "the nearest water across from the island's is a sliver under the slab, which the start does not reach");
+
+        stepped = 0;
+        floods = 0;
+        flooded.clear();
+        Swim::Pairing got = Swim::NearestAcross<int>(nearestFrom(12.0f, 0.0f), island, never, barred, reached, 8, &across, &stepped);
+        Check(got == Swim::Pairing::Found && across == 1 && stepped == 1 && floods == 2,
+            "stepped past the sliver, the start's own side is across, from the water or the ledge beside it");
+        Check(barred.count(200) && barred.count(201) && reached.count(1), "the sliver stays barred, the start's side known");
+        Check(barred.count(200) && barred.count(201) && reached.count(2) && reached.count(3),
+            "the start's whole side is known from that one flood");
+        got = Swim::NearestAcross<int>(nearestFrom(12.0f, 5.0f), island, never, barred, reached, 8, &across, &stepped);
+        Check(got == Swim::Pairing::Found && across == 2 && stepped == 1 && floods == 2,
+            "the sliver's other polygon is not flooded again, nor water known reachable");
+        got = Swim::NearestAcross<int>(nearestFrom(11.5f, 19.0f), island, never, barred, reached, 8, &across, &stepped);
+        Check(got == Swim::Pairing::Found && across == 2 && stepped == 2 && floods == 3,
+            "a second sliver is stepped past, once");
+        Check(std::count(flooded.begin(), flooded.end(), 200) + std::count(flooded.begin(), flooded.end(), 201) == 1,
+            "each third island is flooded once");
+
+        // More slivers than the cap: no pairing. A spent budget: none either,
+        // said as such, before the flood.
+        std::unordered_set<int> fresh{ 100, 101 }, none;
+        stepped = 0;
+        Check(Swim::NearestAcross<int>(nearestFrom(11.5f, 19.0f), island, never, fresh, none, 1, &across, &stepped)
+                == Swim::Pairing::None && stepped == 2,
+            "past at most the cap of third islands, the one after it ends the look");
+        fresh = { 100, 101 };
+        floods = 0;
+        Check(Swim::NearestAcross<int>(nearestFrom(12.0f, 0.0f), island, [] { return true; }, fresh, none, 8, &across, &stepped)
+                == Swim::Pairing::Spent && floods == 0,
+            "a spent budget floods nothing more");
+        fresh = { 100, 101 };
+        none.clear();
+        floods = 0;
+        stepped = 0;
+        Check(Swim::NearestAcross<int>(nearestFrom(12.0f, 0.0f), island, [&] { return floods >= 1; }, fresh, none, 8, &across, &stepped)
+                    == Swim::Pairing::Spent
+                && floods == 1 && stepped == 1 && fresh.count(200),
+            "a budget spent after a step ends the look there, the sliver found still barred");
+    }
+
     // Walk to the water, swim across (down, over, up), walk on.
     std::vector<WbVec> points;
     std::vector<uint8_t> segs;
@@ -331,7 +438,7 @@ static void Bridging()
     Check(at.taken == 1 && at.tried == 2 && !at.spent, "a crossing refused at a stage gives way to the next, which is taken");
     Check(judged.size() == 7 && judged[2] == std::make_pair(size_t(0), 2u) && judged[3] == std::make_pair(size_t(1), 0u),
         "a refused crossing's later stages are not judged");
-    at = Swim::TryShores(2, 3, [] { return false; }, [](size_t i, uint32_t) -> char const* { return i == 0 ? "near_island" : "walk_short"; });
+    at = Swim::TryShores(2, 3, [] { return false; }, [](size_t i, uint32_t) -> char const* { return i == 0 ? "shallow" : "walk_short"; });
     Check(at.taken == -1 && at.tried == 2 && std::string(at.reason) == "walk_short", "none taken: the last refusal is the reason");
     at = Swim::TryShores(0, 3, [] { return false; }, [](size_t, uint32_t) -> char const* { return nullptr; });
     Check(at.taken == -1 && std::string(at.reason) == "no_shore", "no crossing to try");

@@ -745,12 +745,15 @@ out. When the mesh refuses a move of the character's own as
 start's cannot reach, the body is not under the surface, and the island has
 water polygons of its own, each of them (at most 128, those nearest the
 start first) is paired with the nearest water of the mesh within 25y across
-and 4y up or down that is not the island's (a pairing whose nearest water
-is a third island's is dropped, not paired again); the three shortest
-pairs, none within 4y of another at both ends, are tried in turn. A pair is
-taken when, judged in this order, its near side is not an island of its
-own, both ends are in water deep enough to swim, the swim between their
-surface holds is clear on the line or under what stands across it (judged
+and 4y up or down that is neither the island's nor on a third island the
+start cannot reach: a slab or an arch over the water can leave slivers of
+water under its edge, each a closed piece of the mesh, nearer the island's
+water than the start's own side is, and the pairing steps past them (at
+most 8 for one polygon, as a nearest point does), each sliver barred for
+the rest of the search once found; the three shortest pairs, none within
+4y of another at both ends, are tried in turn. A pair is taken when, judged
+in this order, both ends are in water deep enough to swim, the swim between
+their surface holds is clear on the line or under what stands across it (judged
 as the crossing above), the mesh's route from where the body is reaches the
 near side, the mesh's route from the far side's hold reaches the point, and
 no shut door stands across the whole (a ghost's is not judged against
@@ -763,8 +766,8 @@ through water answers a leg's ledge or door, so the caller can force the
 ledge or open the door and ask again; a forced move then walks a ledge on
 either leg, the one offered and any on the other, which no caller has
 judged (a known limit). Otherwise the mesh's refusal stands. The whole search is held to one world tick's time for queued requests
-(20ms), read between its stages, so it overruns that by one stage at most;
-once spent it ends with the mesh's refusal (or an offer already found). A
+(20ms), read between its stages and before each flood of the mesh, so it
+overruns that by one stage at most; once spent it ends with the mesh's refusal (or an offer already found). A
 search that found nothing, with no offer and time left, is remembered for
 30s by what it depends on (the map, the start's polygon, the point's when
 a pair got as far as the walk on to it and else none, so that miss holds
@@ -773,9 +776,9 @@ for any point on the island, the island's, the body's collision height,
 replaced first, and a search on another map forgets them), and the same
 move asked again in that time is not searched again. The audit's
 `move_swim` names the leg `bridge`, with the island's and its water's
-polygon counts, the pairs found (`shores`), how many were tried, the near
-and far holds and `underZ` of the one taken, the `offer` answered, or the
-`reason` none was (`near_island`, `shallow`, `line`, a leg's own status,
+polygon counts, the pairs found (`shores`), the third islands stepped past
+(`stepped`), how many were tried, the near and far holds and `underZ` of the one taken, the `offer` answered, or the
+`reason` none was (`shallow`, `line`, a leg's own status,
 `walk_short`, `on_short`, `door`, `no_shore`, `budget`), `outcome` `known`
 for a remembered search, and `costUs`.
 The breath timer is the server's, from the body's depth, and its bars reach
