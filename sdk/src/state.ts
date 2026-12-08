@@ -1598,7 +1598,17 @@ export interface GameObjectInfo {
   readonly type: number | undefined;
   readonly displayId: number | undefined;
   readonly castBarCaption: string | undefined;
+  /**
+   * A door's or a button's auto-close time in ms, from the template's data
+   * the query answer carries (index 2, the core's `GetAutoCloseTime`): how
+   * long after a use it goes back to how it stood. 0 is never; absent for
+   * any other type, or when the answer carried no data.
+   */
+  readonly autoCloseMs?: number;
 }
+
+/** `GAMEOBJECT_TYPE_DOOR` and `GAMEOBJECT_TYPE_BUTTON`, whose template data holds the auto-close time at index 2. */
+const AUTO_CLOSE_TYPES: ReadonlySet<number> = new Set([0, 1]);
 
 /**
  * The core's `GameobjectTypes` enum (SharedDefines.h, 3.3.5a), by value. A
@@ -4770,6 +4780,7 @@ export class StateCache {
             type: d.type,
             displayId: d.displayId,
             castBarCaption: d.castBarCaption === undefined || d.castBarCaption === "" ? undefined : d.castBarCaption,
+            ...(d.type !== undefined && AUTO_CLOSE_TYPES.has(d.type) && d.data?.[2] !== undefined ? { autoCloseMs: d.data[2] } : {}),
           },
           seq: event.seq,
           ts: event.ts,

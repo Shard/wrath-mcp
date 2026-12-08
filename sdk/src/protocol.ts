@@ -847,6 +847,8 @@ export const gameObjectQueryResponseDataSchema = z.looseObject({
   type: z.number().optional(),
   displayId: z.number().optional(),
   castBarCaption: z.string().optional(),
+  /** The template's 24 raw data fields, their meaning the type's (a door's auto-close ms at index 2). */
+  data: z.array(z.number()).optional(),
 });
 export type GameObjectQueryResponseData = z.infer<typeof gameObjectQueryResponseDataSchema>;
 

@@ -546,6 +546,26 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Changed
 
+- **`interact` on a door says how it stands after the use, and when it
+  closes again.** A plain use answered the ack alone, so a model clicking a
+  gate that the server shuts again three seconds later could not tell it
+  had opened, or that a second click on one already open did nothing (a
+  click toggles a door at rest and changes nothing on one a use holds,
+  `GameObject::UseDoorOrButton`). The answer on a door now waits up to
+  1.5 seconds for the door's `goState`, as every client in range is sent
+  it, and adds `open`, a one-sentence `note` (open now, shut by the use,
+  open already, or still closed) and `autoCloseMs`. The time is the door's
+  auto-close field from the template data a client's game object query is
+  answered with: the module now serves those 24 raw fields as `data` on
+  `SMSG_GAMEOBJECT_QUERY_RESPONSE` (additive on wire protocol `1`), and
+  `state.gameObjects` carries a door's or a button's as `autoCloseMs`. The
+  note says "closes again on its own after 3s, so go through at once", and
+  in a party that anyone not through by then is shut out; an auto-close
+  time of 0, which the core never resets, says nothing about closing. A
+  key's or Pick Lock's open note and a shut door's `path_incomplete` hint
+  ("Open it with interact(guid) (it closes again after 3s), or find what
+  opens it.") say the same time where the client has it. Module change
+  (uncompiled here; proven by a release).
 - **A climb is refused as `path_incomplete`, not `drop`.** A route the drop
   guard refuses for a step up (a positive `dz`) is answered `path_incomplete`
   with the same `reachedPos` (the edge), `dz` and `target`, on the ack's

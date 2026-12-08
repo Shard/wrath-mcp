@@ -3023,7 +3023,32 @@ function doorOpensSentence(state: StateCache, guid: string, known: KnownLock | u
       : "It is locked, and no key or lockpicking opens it: something in the world does.";
   }
   if (flagged) return `It is locked: ${use} uses its key if you carry it, or names what opens it.`;
-  return `Open it with ${use}, or find what opens it.`;
+  const shuts = doorAutoCloseMs(state, guid);
+  return `Open it with ${use}${shuts ? ` (it closes again after ${seconds(shuts)})` : ""}, or find what opens it.`;
+}
+
+/** A door's auto-close time from its template (`GameObjectInfo.autoCloseMs`), when the client has it. */
+function doorAutoCloseMs(state: StateCache, guid: string): number | undefined {
+  const entry = state.nearby.get(guidKey(guid))?.entry?.value;
+  return entry === undefined ? undefined : state.gameObjects.get(entry)?.value.autoCloseMs;
+}
+
+/** Milliseconds as a door's note says them: `3s`, `2.5s`. */
+const seconds = (ms: number): string => `${Number((ms / 1000).toFixed(1))}s`;
+
+/**
+ * The note on a door a use or a cast left open: open now, and when it closes
+ * again by its template's auto-close time (`autoCloseMs`; "a few seconds"
+ * when the client has none, nothing when it is 0, which the core never
+ * resets). In a party, that whoever is not through by then is shut out.
+ */
+function doorOpenNote(door: string, autoCloseMs: number | undefined, grouped: boolean): string {
+  if (autoCloseMs === 0) return `${door} is open now`;
+  const when = autoCloseMs === undefined ? "after a few seconds" : `after ${seconds(autoCloseMs)}`;
+  return (
+    `${door} is open now; it closes again on its own ${when}, so go through at once` +
+    (grouped ? "; anyone in your party not through by then is shut out" : "")
+  );
 }
 /** Loot slot types the auto-loot sequence stores: ALLOW_LOOT (0) and OWNER (4). */
 const isStorableSlot = (i: { slotType: number }): boolean => i.slotType === 0 || i.slotType === 4;
@@ -3064,6 +3089,8 @@ function openRollsHint(rolls: readonly PendingRoll[], now: number): string {
 export interface OpenedFields {
   readonly open?: boolean;
   readonly note?: string;
+  /** A door's auto-close time in ms, as its template gives it (`GameObjectInfo.autoCloseMs`), when the client has it. */
+  readonly autoCloseMs?: number;
 }
 
 /** A cast at a door or button that did not go off (`castSpell` at one, a key's use by `interact`). */
@@ -3116,7 +3143,8 @@ function openingFailedHint(what: string, door: string, reason: string | undefine
 }
 
 /**
- * `interact(guid)`: the ack; on a chest, a refusal with the way that works
+ * `interact(guid)`: the ack, on a door with `open` and `note` saying how it
+ * stands after the use and when it closes again (`autoCloseMs`); on a chest, a refusal with the way that works
  * (the opcode would be dropped); on a locked door or button, the key's use
  * when one is carried (`key` names it), answered when its cast has ended:
  * `open` and `note` say how the object stands after it, or the cast's
@@ -6701,10 +6729,52 @@ export class WrathClient {
       return { ok: false, status: "cast_failed", spellId, result: end.result, reason: end.reason, hint };
     }
     if (end.open === undefined) return base;
-    const note = end.open
-      ? `${door} is open now; it closes again on its own after a few seconds, so go through at once`
-      : `the cast went off, but ${door} still shows closed`;
-    return { ...base, open: end.open, note };
+    const shuts = doorAutoCloseMs(this.state, guid);
+    const note = end.open ? doorOpenNote(door, shuts, this.inParty()) : `the cast went off, but ${door} still shows closed`;
+    return { ...base, open: end.open, note, ...(shuts !== undefined ? { autoCloseMs: shuts } : {}) };
+  }
+
+  /** Whether the character is in a party with anyone else (`state.group()`). */
+  private inParty(): boolean {
+    return (this.state.group()?.members.length ?? 0) > 0;
+  }
+
+  /** A door's `goState` as the cache holds it (`GAMEOBJECT_BYTES_1`), or undefined for anything else or a state not yet seen. */
+  private doorGoState(guid: string): number | undefined {
+    const key = guidKey(guid);
+    if (!this.state.units({ type: "gameObject" }).some((u) => u.guid === key && u.goType === "door")) return undefined;
+    return this.state.nearby.get(key)?.fields.get("goState")?.value;
+  }
+
+  /**
+   * A plain use of a door answered with how it stands after it, as every
+   * client in range is sent its state: the use toggles a door at rest
+   * (`GameObject::UseDoorOrButton`), shut to open or open to shut, until its
+   * auto-close time puts it back, and changes nothing on one a use already
+   * holds. The change is waited for up to `DOOR_STATE_MS`; none is that.
+   */
+  private async doorAfterUse<T extends ActionResponse>(ack: T, guid: string, before: number): Promise<T & OpenedFields> {
+    const now = (): number | undefined => this.state.nearby.get(guidKey(guid))?.fields.get("goState")?.value;
+    try {
+      await this.waitForState(() => (now() !== before ? true : undefined), DOOR_STATE_MS, `the state of ${guid} after its use`);
+    } catch (e) {
+      if (!(e instanceof EventTimeoutError)) throw e;
+    }
+    const after = now();
+    if (after === undefined) return ack;
+    const door = objectLabel(this.state, guid);
+    const shuts = doorAutoCloseMs(this.state, guid);
+    const open = after !== GO_STATE_READY;
+    const wasOpen = before !== GO_STATE_READY;
+    const note =
+      open && !wasOpen
+        ? doorOpenNote(door, shuts, this.inParty())
+        : !open && wasOpen
+          ? `your use shut ${door}` + (shuts ? `; it opens again on its own after ${seconds(shuts)}` : "")
+          : open
+            ? `${door} is open already, and your use changed nothing` + (shuts === 0 ? "" : "; go through before it closes again")
+            : `${door} still shows closed after your use; find what opens it`;
+    return { ...ack, open, note, ...(shuts !== undefined ? { autoCloseMs: shuts } : {}) };
   }
 
   /** The lock a `409 locked` body names, remembered for `guid` (`knownLocks`) with the object's locked flag as it stands. */
@@ -6997,8 +7067,10 @@ export class WrathClient {
       this.noteActionHint("interact", "too_far", hint);
       return { ok: false, status: "too_far", distance: far.distance, hint };
     }
+    const doorBefore = this.doorGoState(guid);
     try {
-      return await this.action({ action: "interact", guid });
+      const ack = await this.action({ action: "interact", guid });
+      return doorBefore === undefined ? ack : await this.doorAfterUse(ack, guid, doorBefore);
     } catch (e) {
       if (!(e instanceof WrathRequestError && e.code === "locked")) throw e;
       const lock = this.noteLock(guid, e.body);
@@ -12651,6 +12723,9 @@ export const CLIENT_PLUMBING: ReadonlySet<string> = new Set([
   "isDoorOrButton",
   "openingCastEnd",
   "openingAnswer",
+  "inParty",
+  "doorGoState",
+  "doorAfterUse",
   "noteLock",
   "useGameObject",
   "openChest",
