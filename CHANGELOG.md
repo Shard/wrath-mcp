@@ -546,6 +546,21 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Changed
 
+- **A door's state is on its row, and the rest of the door answers follow
+  it.** `state.units()` rows of a door or a button carry `open`, its
+  `goState` as every client in range is sent it, so a model sees a door
+  standing open without clicking it; the row's documentation says a click
+  on an open door shuts it unless an earlier use still holds it open.
+  `interact` on a button answers as on a door, `open`, `autoCloseMs` and a
+  note ("is pressed now; it resets on its own after 3s"). A door or button
+  the client already holds open with `GO_FLAG_IN_USE` on its flags, which
+  the core sets while a use holds it, is answered at once ("open already,
+  held by an earlier use, so your use changed nothing") rather than after
+  the 1.5-second wait for a change that cannot come. `useItem` of an item
+  aimed at a door or button (a key at its door) is waited out as
+  `interact` waits a carried key's: the ack with `open`, `note` and
+  `autoCloseMs`, or `cast_failed` / `refused` with the interrupt or refusal,
+  where it answered at the cast's start.
 - **`interact` on a door says how it stands after the use, and when it
   closes again.** A plain use answered the ack alone, so a model clicking a
   gate that the server shuts again three seconds later could not tell it

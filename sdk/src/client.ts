@@ -3078,6 +3078,29 @@ function doorOpenNote(door: string, autoCloseMs: number | undefined, grouped: bo
     (grouped ? "; anyone in your party not through by then finds it shut again" : "")
   );
 }
+
+/** `GO_FLAG_IN_USE`: the core holds a door or button in use until its auto-close time resets it (`SwitchDoorOrButton`). */
+const GO_FLAG_IN_USE = 0x01;
+
+/**
+ * The note on a plain use of a door (`doorAfterUse`): its state before and
+ * after the use, whether a use already held it open, and its auto-close time.
+ */
+function doorUseNote(door: string, wasOpen: boolean, open: boolean, heldOpen: boolean, shuts: number | undefined, grouped: boolean): string {
+  if (open && !wasOpen) return doorOpenNote(door, shuts, grouped);
+  if (!open && wasOpen) return `your use shut ${door}` + (shuts ? `; it opens again on its own after ${seconds(shuts)}` : "");
+  if (!open) return `${door} still shows closed after your use; find what opens it`;
+  const already = heldOpen ? `${door} is open already, held by an earlier use, so your use changed nothing` : `${door} is open already, and your use changed nothing`;
+  return already + (shuts === 0 ? "" : "; go through before it closes again");
+}
+
+/** The note on a plain use of a button (`doorAfterUse`), as `doorUseNote` says a door's: pressed for open. */
+function buttonUseNote(button: string, wasOpen: boolean, open: boolean, heldOpen: boolean, shuts: number | undefined): string {
+  if (open && !wasOpen) return `${button} is pressed now` + (shuts ? `; it resets on its own after ${seconds(shuts)}` : "");
+  if (!open && wasOpen) return `your use reset ${button}` + (shuts ? `; it is pressed again on its own after ${seconds(shuts)}` : "");
+  if (!open) return `${button} still shows unpressed after your use`;
+  return heldOpen ? `${button} is pressed already, held by an earlier use, so your use changed nothing` : `${button} is pressed already, and your use changed nothing`;
+}
 /** Loot slot types the auto-loot sequence stores: ALLOW_LOOT (0) and OWNER (4). */
 const isStorableSlot = (i: { slotType: number }): boolean => i.slotType === 0 || i.slotType === 4;
 /** The raw trade opcodes whose effect a client's own window shows and no packet echoes (`StateCache.tradeSent`). */
@@ -3480,12 +3503,17 @@ export type QuestAcceptResult =
  * cooldown or the global one), and `refused` is the item itself refused
  * (`SMSG_INVENTORY_CHANGE_FAILURE`, e.g. "you are dead"). Silence, or an item
  * whose tooltip has not been observed, is the plain ack. A cast that starts
- * and is interrupted later is told by events, as for `castSpell`.
+ * and is interrupted later is told by events, as for `castSpell`. A cast at
+ * a door or button (a key aimed at its door) is waited out as `interact`
+ * waits a carried key's: the ack with the door's state after it (`open`,
+ * `note`, `autoCloseMs`), or `cast_failed` / `refused` with the interrupt or
+ * refusal that ended it.
  */
 export type UseItemResult =
-  | (ActionResponse & {
-      readonly questOffer?: { readonly questId: number; readonly title: string; readonly itemGuid: string };
-    })
+  | (ActionResponse &
+      OpenedFields & {
+        readonly questOffer?: { readonly questId: number; readonly title: string; readonly itemGuid: string };
+      })
   | {
       readonly ok: false;
       readonly status: "cast_failed";
@@ -6737,7 +6765,7 @@ export class WrathClient {
    * for `method` as every failed call's is. Silence is the ack alone.
    */
   private openingAnswer<T extends ActionResponse>(
-    method: "interact" | "castSpell",
+    method: "interact" | "castSpell" | "useItem",
     base: T,
     end: OpeningEnd,
     what: string,
@@ -6768,41 +6796,53 @@ export class WrathClient {
     return (this.state.group()?.members.length ?? 0) > 0;
   }
 
-  /** A door's `goState` as the cache holds it (`GAMEOBJECT_BYTES_1`), or undefined for anything else or a state not yet seen. */
-  private doorGoState(guid: string): number | undefined {
+  /**
+   * A door's or a button's state as the cache holds it before a use: its
+   * `goState` (`GAMEOBJECT_BYTES_1`) and whether `GO_FLAG_IN_USE` is on its
+   * flags, which the core sets while a use holds it (`SwitchDoorOrButton`).
+   * Undefined for anything else, or a state not yet seen.
+   */
+  private doorOrButtonState(guid: string): { readonly button: boolean; readonly goState: number; readonly held: boolean } | undefined {
     const key = guidKey(guid);
-    if (!this.state.units({ type: "gameObject" }).some((u) => u.guid === key && u.goType === "door")) return undefined;
-    return this.state.nearby.get(key)?.fields.get("goState")?.value;
+    const row = this.state.units({ type: "gameObject" }).find((u) => u.guid === key && (u.goType === "door" || u.goType === "button"));
+    const fields = this.state.nearby.get(key)?.fields;
+    const goState = fields?.get("goState")?.value;
+    if (row === undefined || goState === undefined) return undefined;
+    return { button: row.goType === "button", goState, held: ((fields?.get("goFlags")?.value ?? 0) & GO_FLAG_IN_USE) !== 0 };
   }
 
   /**
-   * A plain use of a door answered with how it stands after it, as every
-   * client in range is sent its state: the use toggles a door at rest
+   * A plain use of a door or a button answered with how it stands after it,
+   * as every client in range is sent its state: the use toggles one at rest
    * (`GameObject::UseDoorOrButton`), shut to open or open to shut, until its
    * auto-close time puts it back, and changes nothing on one a use already
-   * holds. The change is waited for up to `DOOR_STATE_MS`; none is that.
+   * holds. One the cache already holds open and in use is answered at once;
+   * otherwise the change is waited for up to `DOOR_STATE_MS`, and none is
+   * that.
    */
-  private async doorAfterUse<T extends ActionResponse>(ack: T, guid: string, before: number): Promise<T & OpenedFields> {
+  private async doorAfterUse<T extends ActionResponse>(
+    ack: T,
+    guid: string,
+    before: { readonly button: boolean; readonly goState: number; readonly held: boolean },
+  ): Promise<T & OpenedFields> {
     const now = (): number | undefined => this.state.nearby.get(guidKey(guid))?.fields.get("goState")?.value;
-    try {
-      await this.waitForState(() => (now() !== before ? true : undefined), DOOR_STATE_MS, `the state of ${guid} after its use`);
-    } catch (e) {
-      if (!(e instanceof EventTimeoutError)) throw e;
+    const wasOpen = before.goState !== GO_STATE_READY;
+    const heldOpen = wasOpen && before.held;
+    if (!heldOpen) {
+      try {
+        await this.waitForState(() => (now() !== before.goState ? true : undefined), DOOR_STATE_MS, `the state of ${guid} after its use`);
+      } catch (e) {
+        if (!(e instanceof EventTimeoutError)) throw e;
+      }
     }
     const after = now();
     if (after === undefined) return ack;
-    const door = objectLabel(this.state, guid);
+    const label = objectLabel(this.state, guid);
     const shuts = doorAutoCloseMs(this.state, guid);
     const open = after !== GO_STATE_READY;
-    const wasOpen = before !== GO_STATE_READY;
-    const note =
-      open && !wasOpen
-        ? doorOpenNote(door, shuts, this.inParty())
-        : !open && wasOpen
-          ? `your use shut ${door}` + (shuts ? `; it opens again on its own after ${seconds(shuts)}` : "")
-          : open
-            ? `${door} is open already, and your use changed nothing` + (shuts === 0 ? "" : "; go through before it closes again")
-            : `${door} still shows closed after your use; find what opens it`;
+    const note = before.button
+      ? buttonUseNote(label, wasOpen, open, heldOpen, shuts)
+      : doorUseNote(label, wasOpen, open, heldOpen, shuts, this.inParty());
     return { ...ack, open, note, ...(shuts !== undefined ? { autoCloseMs: shuts } : {}) };
   }
 
@@ -7096,7 +7136,7 @@ export class WrathClient {
       this.noteActionHint("interact", "too_far", hint);
       return { ok: false, status: "too_far", distance: far.distance, hint };
     }
-    const doorBefore = this.doorGoState(guid);
+    const doorBefore = this.doorOrButtonState(guid);
     try {
       const ack = await this.action({ action: "interact", guid });
       return doorBefore === undefined ? ack : await this.doorAfterUse(ack, guid, doorBefore);
@@ -7771,6 +7811,8 @@ export class WrathClient {
     const opens = item !== undefined && spellId === undefined && startQuest === undefined && item.itemId !== undefined &&
       this.state.items.get(item.itemId)?.value?.spells !== undefined;
     const sinceSeq = this.events.recent(1)[0]?.seq;
+    const sentAt = Date.now();
+    const targetKey = targetGuid === undefined ? undefined : this.targetGuid(targetGuid, "useItem(..., targetGuid)");
     // Collected from before the dispatch, as lootCorpse does, so no push slips
     // in ahead of the listener.
     const stored: StoredLootItem[] = [];
@@ -7788,7 +7830,7 @@ export class WrathClient {
           action: "use_item",
           bag,
           slot,
-          targetGuid: targetGuid === undefined ? undefined : this.targetGuid(targetGuid, "useItem(..., targetGuid)"),
+          targetGuid: targetKey,
           ...(glyphSlot === undefined ? {} : { glyphSlot }),
           ...aimFields(aim),
         });
@@ -7805,6 +7847,14 @@ export class WrathClient {
               : ` — local state sees ${label} at bag ${bag} slot ${slot}: that item has no on-use spell and no quest to start (per its tooltip, state.items), and does not open for loot`;
         }
         throw err;
+      }
+      // A key's (or any item's) cast at a door or button is waited out as
+      // interact waits a carried key's: the door's state after it, or the
+      // interrupt or refusal that ended it.
+      if (spellId !== undefined && item !== undefined && targetKey !== undefined && this.isDoorOrButton(targetKey)) {
+        const end = await this.openingCastEnd(spellId, targetKey, sinceSeq, item.guid);
+        const label = `${JSON.stringify(item.name ?? `item ${item.itemId ?? "?"}`)} (spell ${spellId})`;
+        return withResolved(where, this.openingAnswer("useItem", ack, end, label, spellId, targetKey, sentAt));
       }
       if (spellId !== undefined && item !== undefined) {
         const refusal = await this.useItemVerdict(item, spellId, sinceSeq, { targetGuid, ...aim });
@@ -12754,7 +12804,7 @@ export const CLIENT_PLUMBING: ReadonlySet<string> = new Set([
   "openingCastEnd",
   "openingAnswer",
   "inParty",
-  "doorGoState",
+  "doorOrButtonState",
   "doorAfterUse",
   "noteLock",
   "useGameObject",

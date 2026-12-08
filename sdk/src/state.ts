@@ -1902,6 +1902,14 @@ export interface UnitView {
    */
   readonly goType: GameObjectTypeName | undefined;
   /**
+   * Doors and buttons only: `true` while it stands open (a button pressed),
+   * `false` while shut — the object's state as every client in range is sent
+   * it (`GAMEOBJECT_BYTES_1`, `GO_STATE_READY` is shut). `interact` on an open
+   * door shuts it, unless an earlier use still holds it open, when nothing
+   * changes. Undefined for anything else and until the state is seen.
+   */
+  readonly open: boolean | undefined;
+  /**
    * Transports only: `true` while the car is dwelling at a platform, `false`
    * while it is between ends — from the same `TransportAnimation.dbc` clock a
    * client animates the car with (`WB_TRANSPORT_PROGRESS`). Undefined for
@@ -6110,6 +6118,7 @@ function toUnitView(
     questGiverStatus: obj.questGiver?.value,
     roles: npcRolesOf(obj.fields.get("npcFlags")?.value),
     goType: goTypeOf(obj),
+    open: openOf(obj),
     docked: obj.transport?.value.docked,
     reaction: type === "unit" || type === "player" ? reactionOf(obj) : undefined,
     ...unitStateOf(type, obj.fields.get("unitFlags")?.value, obj.fields.get("dynamicFlags")?.value),
@@ -6254,6 +6263,14 @@ function goTypeOf(obj: NearbyObject): GameObjectTypeName | undefined {
   if (obj.objectType?.value !== "gameObject") return undefined;
   const own = obj.fields.get("goType")?.value;
   return own === undefined ? undefined : gameObjectTypeName(own);
+}
+
+/** A door's or a button's `open` (`UnitView.open`): its `goState` anything but `GO_STATE_READY` (1). */
+function openOf(obj: NearbyObject): boolean | undefined {
+  const type = goTypeOf(obj);
+  if (type !== "door" && type !== "button") return undefined;
+  const st = obj.fields.get("goState")?.value;
+  return st === undefined ? undefined : st !== 1;
 }
 
 /**
