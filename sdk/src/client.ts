@@ -1551,14 +1551,13 @@ export const MOVE_HINTS: Readonly<Record<string, (point: MovePoint, data: MoveRe
 /**
  * A swimmer's `path_incomplete` (`MoveResult.swimming`), in place of the
  * land's road, ramp and door: a move swims by itself through the water it
- * meets, so the way on is the shore. Proposed wording, for the operator's
- * approval.
+ * meets, so the way on is the shore (operator, 2026-12-08).
  */
 const SWIMMER_ROUTE =
   "You are swimming, and moveTo swims through the water it meets: swim to where the shore meets the water and " +
   "walk on from there, or try another stretch of shore.";
 
-/** A swimmer's `target_off_mesh`, in place of the land's road or floor. Proposed wording. */
+/** A swimmer's `target_off_mesh`, in place of the land's road or floor (operator, 2026-12-08). */
 const SWIMMER_RECOVER =
   "You are swimming: pick a point in open water, on or under the surface, which moveTo swims to, or one on the shore.";
 

@@ -11,8 +11,9 @@
 import { describe, expect, test } from "bun:test";
 
 import { connect, MOVE_HINTS, type WrathClient } from "../src/client";
-import { moveResultDataSchema } from "../src/protocol";
-import { frames, loginSequence, selfCreate } from "./fixtures";
+import { moveResultDataSchema, parseEventFrame, type GameEvent } from "../src/protocol";
+import { StateCache } from "../src/state";
+import { frames, loginSequence, SELF_GUID, selfCreate } from "./fixtures";
 import { startStub, type StubServer } from "./server";
 
 const TS = 1_700_000_000_000;
@@ -55,6 +56,13 @@ async function untilAction(stub: StubServer, action: string, count = 1): Promise
   throw new Error(`stub never saw action ${action}`);
 }
 const ownFlags = (client: WrathClient) => client.state.self.fields.get("moveFlags")?.value;
+const parse = (f: unknown): GameEvent => {
+  const parsed = parseEventFrame(JSON.stringify(f));
+  if (!parsed.ok) throw new Error(`fixture did not parse: ${parsed.error}`);
+  return parsed.event;
+};
+const replay = (fs: readonly unknown[]) => StateCache.replay(fs.map(parse), { seed: { guid: SELF_GUID, name: "Fenwick" } });
+const VEHICLE_GUID = "17365880163140632582";
 
 describe("a swimmer's hints", () => {
   test("path_incomplete names the shore instead of the land's road, ramp and door", () => {
@@ -199,5 +207,37 @@ describe("a swimmer's moves", () => {
     expect((ack as { hint?: string }).hint).toEndWith(SWIMMER_RECOVER);
     client.close();
     await stub.stop();
+  });
+});
+
+describe("the character's own movement flags", () => {
+  const startSwim = frame(30, "WB_SELF_MOVE", { opcode: "MSG_MOVE_START_SWIM", cause: "jump", pos, fromZ: -15 });
+
+  test("a same-map port takes the flags the server's teleport ack carries", () => {
+    const ack = frame(31, "MSG_MOVE_TELEPORT_ACK", { guid: SELF_GUID, flags: 0x400, pos: { x: 4291.3, y: 97.0, z: 43.1, o: 0 } });
+    const flags = (fs: readonly unknown[]) => replay(fs).self.fields.get("moveFlags")?.value;
+    expect(flags([selfCreate, startSwim])).toBe(SWIM_FLAG);
+    expect(flags([selfCreate, startSwim, ack])).toBe(0x400);
+  });
+
+  test("a walk of the vehicle the character rides leaves the character's own flags alone", () => {
+    const board = frame(20, "SMSG_MONSTER_MOVE_TRANSPORT", {
+      guid: SELF_GUID,
+      transportGuid: VEHICLE_GUID,
+      seat: 0,
+      pos: { x: 0, y: -1.5, z: 0.4 },
+      destination: { x: 0, y: 0, z: 0 },
+      durationMs: 300,
+    });
+    const rode = frame(31, "WB_MOVE_RESULT", { moveId: 4, status: "arrived", pos, mover: VEHICLE_GUID, swimming: true });
+    const state = replay([selfCreate, board, rode]);
+    expect(state.self.vehicle?.value.guid).toBe(VEHICLE_GUID);
+    expect(state.self.fields.get("moveFlags")?.value).toBe(0);
+  });
+
+  test("before a create block has seeded them, a verdict or a far port sets none", () => {
+    const verdict = frame(30, "WB_MOVE_RESULT", { moveId: 1, status: "path_incomplete", pos, swimming: true });
+    const port = frame(31, "SMSG_NEW_WORLD", { map: 1, x: 1, y: 2, z: 3, o: 0 });
+    expect(replay([verdict, port]).self.fields.get("moveFlags")).toBeUndefined();
   });
 });

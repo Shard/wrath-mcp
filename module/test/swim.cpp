@@ -17,6 +17,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <string>
+#include <utility>
 #include <vector>
 
 using namespace WrathBench;
@@ -318,6 +320,60 @@ static void Bridging()
     Check(points.size() == 9 && segs.size() == 8 && segs[6] == 0 && segs[7] == 0,
         "the walk on starts where the swim ends, and is walked");
     Check(segs.size() + 1 == points.size(), "one flag a segment");
+
+    // The crossings tried in turn, each in stages, under a time budget.
+    std::vector<std::pair<size_t, uint32_t>> judged;
+    auto refuseFirst = [&](size_t i, uint32_t k) -> char const* {
+        judged.emplace_back(i, k);
+        return i == 0 && k == 2 ? "line" : nullptr;
+    };
+    Swim::Attempt at = Swim::TryShores(3, 4, [] { return false; }, refuseFirst);
+    Check(at.taken == 1 && at.tried == 2 && !at.spent, "a crossing refused at a stage gives way to the next, which is taken");
+    Check(judged.size() == 7 && judged[2] == std::make_pair(size_t(0), 2u) && judged[3] == std::make_pair(size_t(1), 0u),
+        "a refused crossing's later stages are not judged");
+    at = Swim::TryShores(2, 3, [] { return false; }, [](size_t i, uint32_t) -> char const* { return i == 0 ? "near_island" : "walk_short"; });
+    Check(at.taken == -1 && at.tried == 2 && std::string(at.reason) == "walk_short", "none taken: the last refusal is the reason");
+    at = Swim::TryShores(0, 3, [] { return false; }, [](size_t, uint32_t) -> char const* { return nullptr; });
+    Check(at.taken == -1 && std::string(at.reason) == "no_shore", "no crossing to try");
+    int stages = 0;
+    at = Swim::TryShores(3, 4, [&] { return stages >= 5; }, [&](size_t, uint32_t k) -> char const* {
+        ++stages;
+        return k == 3 ? "door" : nullptr;
+    });
+    Check(at.spent && std::string(at.reason) == "budget" && at.taken == -1 && stages == 5 && at.tried == 2,
+        "a spent budget ends the search before the next stage, whatever is left");
+
+    // The misses: what a search depends on, for a while, a few of them.
+    Swim::Misses misses;
+    Swim::MissKey const k{ 1, 101, 202, 303, 203, false };
+    misses.Remember(k, 1000);
+    Check(misses.Known(k, 1000) && misses.Known(k, 1000 + Swim::Misses::LIFE_MS - 1), "the same search is known for a while");
+    Swim::MissKey other = k;
+    other.end = 204;
+    Check(!misses.Known(other, 1000), "another point on the same island is searched: the last leg is the point's");
+    other = k;
+    other.heightCm = 312;
+    Check(!misses.Known(other, 1000), "a taller body (a mount) searches again");
+    other = k;
+    other.force = true;
+    Check(!misses.Known(other, 1000), "a forced move searches again: its legs may take ledges");
+    Check(!misses.Known(k, 1000 + Swim::Misses::LIFE_MS), "and not after its time");
+    misses.Remember(k, 2000);
+    other = k;
+    other.map = 48;
+    Check(!misses.Known(other, 2000) && misses.entries.empty() && !misses.Known(k, 2000),
+        "a lookup on another map clears them");
+    for (uint64_t i = 0; i < Swim::Misses::CAP + 2; ++i)
+    {
+        Swim::MissKey e = k;
+        e.end = 1000 + i;
+        misses.Remember(e, 3000 + int64_t(i));
+    }
+    Swim::MissKey first = k, last = k;
+    first.end = 1000;
+    last.end = 1000 + Swim::Misses::CAP + 1;
+    Check(misses.entries.size() == Swim::Misses::CAP && !misses.Known(first, 3100) && misses.Known(last, 3100),
+        "at most a few, the oldest replaced first: two islands asked in turn are both kept");
 }
 
 int main()

@@ -439,6 +439,106 @@ namespace WrathBench
             return kept;
         }
 
+        // One search's crossings tried in turn (Bridge): each crossing's
+        // `stages` judged in order, cheapest first, by `stage(i, k)`, which
+        // answers null when crossing i passes stage k and else why it does
+        // not; the first crossing that passes them all is taken. The search's
+        // time budget (`spent()`) is read before every stage, and once it is
+        // spent the search ends there, `budget` its reason, whatever is left.
+        struct Attempt
+        {
+            int taken{-1};                   // the crossing taken, or -1
+            char const* reason{"no_shore"};  // why none was: the last refusal, or `budget`
+            uint32_t tried{0};
+            bool spent{false};
+        };
+
+        template <class Spent, class Stage>
+        Attempt TryShores(size_t count, uint32_t stages, Spent&& spent, Stage&& stage)
+        {
+            Attempt a;
+            for (size_t i = 0; i < count; ++i)
+            {
+                ++a.tried;
+                bool passed = true;
+                for (uint32_t k = 0; k < stages && passed; ++k)
+                {
+                    if (spent())
+                    {
+                        a.reason = "budget";
+                        a.spent = true;
+                        return a;
+                    }
+                    if (char const* why = stage(i, k))
+                    {
+                        a.reason = why;
+                        passed = false;
+                    }
+                }
+                if (passed)
+                {
+                    a.taken = int(i);
+                    a.reason = "";
+                    return a;
+                }
+            }
+            return a;
+        }
+
+        // What a search that found no crossing depends on (Bridge's misses):
+        // the map, the start's polygon, the point's polygon and the island's
+        // least one, the body's collision height in centimetres (a mount or a
+        // form changes which water is deep enough to swim and which lines are
+        // clear) and whether ledges were walked (`force`).
+        struct MissKey
+        {
+            uint32_t map{0};
+            uint64_t start{0};
+            uint64_t end{0};
+            uint64_t island{0};
+            int32_t heightCm{0};
+            bool force{false};
+
+            bool operator==(MissKey const& o) const
+            {
+                return map == o.map && start == o.start && end == o.end && island == o.island && heightCm == o.heightCm
+                    && force == o.force;
+            }
+        };
+
+        // The searches that found no crossing, so the same move asked again
+        // (a grid of probes) does not search again: at most CAP of them, each
+        // for LIFE_MS, the oldest replaced first. A lookup on another map
+        // than an entry's drops the entry: a map change clears them.
+        struct Misses
+        {
+            static constexpr size_t CAP = 8;
+            static constexpr int64_t LIFE_MS = 30000;
+            struct Entry
+            {
+                MissKey key;
+                int64_t until{0};
+            };
+            std::vector<Entry> entries;
+
+            bool Known(MissKey const& k, int64_t nowMs)
+            {
+                entries.erase(std::remove_if(entries.begin(), entries.end(),
+                    [&](Entry const& e) { return e.until <= nowMs || e.key.map != k.map; }), entries.end());
+                return std::any_of(entries.begin(), entries.end(), [&](Entry const& e) { return e.key == k; });
+            }
+
+            void Remember(MissKey const& k, int64_t nowMs)
+            {
+                entries.erase(std::remove_if(entries.begin(), entries.end(), [&](Entry const& e) { return e.key == k; }),
+                    entries.end());
+                if (entries.size() >= CAP)
+                    entries.erase(std::min_element(entries.begin(), entries.end(),
+                        [](Entry const& a, Entry const& b) { return a.until < b.until; }));
+                entries.push_back(Entry{ k, nowMs + LIFE_MS });
+            }
+        };
+
         // A route of several legs as one (Bridge): `more` appended to
         // `points`, its segments' swim flags (`moreSegs`, none meaning all
         // walked) to `segs`, so `segs` keeps one flag per segment. A leg that

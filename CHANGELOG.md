@@ -846,7 +846,10 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
   across it, judged as every swim line is) and walks on to the point, as a
   client's character does; a crossing is at most 25y, at most three are
   tried, shortest first, and the mesh's refusal stands when none has every
-  leg clean. A ghost is swum as before (water walking is still not lived).
+  leg clean, unless a leg's ledge or a shut door alone refused one, which is
+  then the answer (`drop` for `force`, or `door`). The search is held to
+  20ms of the world thread, and one that found nothing is not repeated for
+  30s. A ghost is swum as before (water walking is still not lived).
   Audited as `move_swim` leg `bridge` with what the search cost (`costUs`).
 - A swimmer's `path_incomplete` and `target_off_mesh` hints name the water
   and the shore, not a road, a ramp or a door. `WB_MOVE_RESULT` carries

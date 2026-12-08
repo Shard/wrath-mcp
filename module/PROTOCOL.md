@@ -745,22 +745,36 @@ out. When the mesh refuses a move of the character's own as
 start's cannot reach, the body is not under the surface, and the island has
 water polygons of its own, each of them (at most 128, those nearest the
 start first) is paired with the nearest water of the mesh within 25y across
-and 4y up or down that is not the island's; the three shortest pairs, none
-within 4y of another at both ends, are tried in turn. A pair is taken when
-its near side is not an island of its own, both ends are in water deep
-enough to swim, the swim between their surface holds is clear on the line
-or under what stands across it (judged as the crossing above), the mesh's
-route from where the body is reaches the near side, and the mesh's route
-from the far side's hold reaches the point, every leg clean (no refusal, no
-ledge, no shut door): the walk to the near side, the swim, and the walk on
-are then the move, judged against shut doors as any route is. Otherwise
-the mesh's refusal stands, and the same refusal from the same start
-polygon is not searched again until one is forced (a ledge on a leg is
-walked only with `force`). The audit's `move_swim` names the leg `bridge`,
-with the island's and its water's polygon counts, the pairs found
-(`shores`), the ones tried, the near and far holds and `underZ` of the one
-taken, or the last `reason` none was (`near_island`, `shallow`, `line`, the
-walk's own status, `walk_short`, `on_short`, `no_shore`), and `costUs`.
+and 4y up or down that is not the island's (a pairing whose nearest water
+is a third island's is dropped, not paired again); the three shortest
+pairs, none within 4y of another at both ends, are tried in turn. A pair is
+taken when, judged in this order, its near side is not an island of its
+own, both ends are in water deep enough to swim, the swim between their
+surface holds is clear on the line or under what stands across it (judged
+as the crossing above), the mesh's route from where the body is reaches the
+near side, the mesh's route from the far side's hold reaches the point, and
+no shut door stands across the whole (a ghost's is not judged against
+doors): the walk to the near side, the swim, and the walk on are then the
+move. A leg the mesh refuses only for a ledge to fall from (`drop`, which
+`force` takes), or a whole a shut door alone stands across, is an offer:
+when no pair is taken the first offer is the answer (`drop` with its edge
+and step; `path_incomplete` with `door`, short of the door), as a move
+through water answers a leg's ledge or door, so the caller can force the
+ledge or open the door and ask again. Otherwise the mesh's refusal stands.
+The whole search is held to one world tick's time for queued requests
+(20ms), read between its stages, so it overruns that by one stage at most;
+once spent it ends with the mesh's refusal (or an offer already found). A
+search that found nothing, with no offer and time left, is remembered for
+30s by what it depends on (the map, the start's polygon, the point's, the
+island's, the body's collision height, `force`; at most 8, the oldest
+replaced first, and a search on another map forgets them), and the same
+move asked again in that time is not searched again. The audit's
+`move_swim` names the leg `bridge`, with the island's and its water's
+polygon counts, the pairs found (`shores`), how many were tried, the near
+and far holds and `underZ` of the one taken, the `offer` answered, or the
+`reason` none was (`near_island`, `shallow`, `line`, a leg's own status,
+`walk_short`, `on_short`, `door`, `no_shore`, `budget`), `outcome` `known`
+for a remembered search, and `costUs`.
 The breath timer is the server's, from the body's depth, and its bars reach
 the client as ever (`SMSG_START_MIRROR_TIMER`); the module adds no limit of
 its own. A ghost is swum the same way: the core gives it water walking at

@@ -13,6 +13,7 @@
 #include "WbJson.h"
 #include "WbLease.h"
 #include "WbRoute.h" // WbVec, the drop guard's verdict
+#include "WbSwim.h" // the crossing's misses (BenchSession)
 
 #include <array>
 #include <atomic>
@@ -253,11 +254,9 @@ namespace WrathBench
         // Movement synthesis (world thread only).
         MoveState move;
         uint64_t moveIdGen{0};
-        // The last refusal no crossing was found for (Manager::SwimBridge):
-        // the start's polygon and the island's least polygon, so the same
-        // refusal asked again (a grid of probes) does not search again.
-        uint64_t bridgeMissStart{0};
-        uint64_t bridgeMissIsland{0};
+        // The searches that found no crossing (Manager::SwimBridge), so the
+        // same move asked again soon (a grid of probes) does not search again.
+        Swim::Misses bridgeMisses;
 
         // The client's cast counter (world thread only): the u8 a client
         // stamps on every CMSG_CAST_SPELL and CMSG_USE_ITEM it sends, one
@@ -728,10 +727,12 @@ namespace WrathBench
         // closed island the start cannot reach): the walk into the water on the
         // start's side, the swim across to the island's water (Swim::Cross)
         // and the walk on from there, which replaces the mesh's answer in
-        // `out` when every leg is clean. True when the crossing was searched
-        // (the audit row is then worth writing), whatever it found.
+        // `out` when every leg is clean, or a leg's ledge or a shut door when
+        // that alone refused one (`replaced` then true). True when the
+        // crossing was searched (the audit row is then worth writing),
+        // whatever it found.
         bool SwimBridge(BenchSession& s, Unit* mover, float x, float y, float z, bool unitTarget, bool force,
-            PathResolve& out, Json::Writer& audit);
+            PathResolve& out, Json::Writer& audit, bool* replaced);
 
         // AreaTrigger.dbc as the client ships it: the
         // module reads the DBC from the server data volume so the mover can

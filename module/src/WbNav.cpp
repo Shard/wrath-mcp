@@ -312,7 +312,8 @@ namespace WbNav
             }
             bool passFilter(dtPolyRef const ref, dtMeshTile const* tile, dtPoly const* poly) const override
             {
-                return !_barred.count(ref) && dtQueryFilter::passFilter(ref, tile, poly);
+                // The flag test first: it is a mask, the set a hash lookup.
+                return dtQueryFilter::passFilter(ref, tile, poly) && !_barred.count(ref);
             }
 
         private:
