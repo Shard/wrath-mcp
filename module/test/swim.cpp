@@ -17,6 +17,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <string>
+#include <utility>
+#include <vector>
 
 using namespace WrathBench;
 
@@ -283,6 +286,105 @@ static void Crossings()
     Check(!c.clear && lines == 1, "with no depth to go under at, the surface line's refusal stands");
 }
 
+// The crossing to ground the mesh does not link: who tries it, which
+// crossings, and the route its legs make.
+static void Bridging()
+{
+    Check(Swim::Bridges(true, true, false), "a refused move to an island's ground, from above the surface, crosses");
+    Check(!Swim::Bridges(false, true, false), "a route the mesh has needs no crossing");
+    Check(!Swim::Bridges(true, false, false), "nor does a refusal whose point the start's own mesh holds");
+    Check(!Swim::Bridges(true, true, true), "a body under the surface plans its own legs");
+
+    // Three ways across a temple pool, one of them twice, and a long one.
+    std::vector<Swim::Shore> shores{
+        { { 0.0f, 0.0f, 0.0f }, { 30.0f, 0.0f, 0.0f }, 30.0f },
+        { { 0.0f, 10.0f, 0.0f }, { 12.0f, 10.0f, 0.0f }, 12.0f },
+        { { 0.5f, 10.5f, 0.0f }, { 12.5f, 10.0f, 0.0f }, 12.1f },
+        { { 0.0f, 20.0f, 0.0f }, { 17.0f, 20.0f, 0.0f }, 17.0f },
+    };
+    std::vector<Swim::Shore> kept = Swim::Shortest(shores, 2, 4.0f);
+    Check(kept.size() == 2 && Near(kept[0].yards, 12.0f) && Near(kept[1].yards, 17.0f),
+        "the shortest crossings first, the same one never twice, at most the cap");
+    kept = Swim::Shortest(shores, 8, 4.0f);
+    Check(kept.size() == 3 && Near(kept[2].yards, 30.0f), "every other crossing under a higher cap");
+
+    // Walk to the water, swim across (down, over, up), walk on.
+    std::vector<WbVec> points;
+    std::vector<uint8_t> segs;
+    Swim::Join(points, segs, { { 0, 0, 5 }, { 4, 0, 3 }, { 8, 0, 1 } }, {}, 1);
+    Check(points.size() == 3 && segs.size() == 2 && segs[0] == 0 && segs[1] == 0, "the walk to the water is walked");
+    Swim::Join(points, segs, { { 8, 0, 0.5f }, { 8, 0, -2 }, { 20, 0, -2 }, { 20, 0, 0.5f } }, { 1, 1, 1 }, 1);
+    Check(points.size() == 7 && segs.size() == 6 && segs[2] == 1 && segs[5] == 1,
+        "the crossing is swum, joined to the walk by a swum segment from the route's end to the hold");
+    Swim::Join(points, segs, { { 20, 0, 0.5f }, { 24, 0, 2 }, { 30, 0, 4 } }, {}, 1);
+    Check(points.size() == 9 && segs.size() == 8 && segs[6] == 0 && segs[7] == 0,
+        "the walk on starts where the swim ends, and is walked");
+    Check(segs.size() + 1 == points.size(), "one flag a segment");
+
+    // The crossings tried in turn, each in stages, under a time budget.
+    std::vector<std::pair<size_t, uint32_t>> judged;
+    auto refuseFirst = [&](size_t i, uint32_t k) -> char const* {
+        judged.emplace_back(i, k);
+        return i == 0 && k == 2 ? "line" : nullptr;
+    };
+    Swim::Attempt at = Swim::TryShores(3, 4, [] { return false; }, refuseFirst);
+    Check(at.taken == 1 && at.tried == 2 && !at.spent, "a crossing refused at a stage gives way to the next, which is taken");
+    Check(judged.size() == 7 && judged[2] == std::make_pair(size_t(0), 2u) && judged[3] == std::make_pair(size_t(1), 0u),
+        "a refused crossing's later stages are not judged");
+    at = Swim::TryShores(2, 3, [] { return false; }, [](size_t i, uint32_t) -> char const* { return i == 0 ? "near_island" : "walk_short"; });
+    Check(at.taken == -1 && at.tried == 2 && std::string(at.reason) == "walk_short", "none taken: the last refusal is the reason");
+    at = Swim::TryShores(0, 3, [] { return false; }, [](size_t, uint32_t) -> char const* { return nullptr; });
+    Check(at.taken == -1 && std::string(at.reason) == "no_shore", "no crossing to try");
+    int stages = 0;
+    at = Swim::TryShores(3, 4, [&] { return stages >= 5; }, [&](size_t, uint32_t k) -> char const* {
+        ++stages;
+        return k == 3 ? "door" : nullptr;
+    });
+    Check(at.spent && std::string(at.reason) == "budget" && at.taken == -1 && stages == 5 && at.tried == 2,
+        "a spent budget ends the search before the next stage, whatever is left");
+
+    // The misses: what a search depends on, for a while, a few of them.
+    Swim::Misses misses;
+    Swim::MissKey const k{ 1, 101, 202, 303, 203, false };
+    misses.Remember(k, 1000);
+    Check(misses.Known(k, 1000) && misses.Known(k, 1000 + Swim::Misses::LIFE_MS - 1), "the same search is known for a while");
+    Swim::MissKey other = k;
+    other.end = 204;
+    Check(!misses.Known(other, 1000), "another point on the same island is searched: the last leg is the point's");
+    // A miss no crossing got as far as the last leg for is the island's (`end` 0).
+    Swim::MissKey island = k;
+    island.end = 0;
+    misses.Remember(island, 1000);
+    Swim::MissKey anyPoint = other;
+    anyPoint.end = 0;
+    Check(misses.Known(anyPoint, 1000), "a miss before the last leg is known for any point on the island");
+    misses.entries.clear();
+    misses.Remember(k, 1000);
+    other = k;
+    other.heightCm = 312;
+    Check(!misses.Known(other, 1000), "a taller body (a mount) searches again");
+    other = k;
+    other.force = true;
+    Check(!misses.Known(other, 1000), "a forced move searches again: its legs may take ledges");
+    Check(!misses.Known(k, 1000 + Swim::Misses::LIFE_MS), "and not after its time");
+    misses.Remember(k, 2000);
+    other = k;
+    other.map = 48;
+    Check(!misses.Known(other, 2000) && misses.entries.empty() && !misses.Known(k, 2000),
+        "a lookup on another map clears them");
+    for (uint64_t i = 0; i < Swim::Misses::CAP + 2; ++i)
+    {
+        Swim::MissKey e = k;
+        e.end = 1000 + i;
+        misses.Remember(e, 3000 + int64_t(i));
+    }
+    Swim::MissKey first = k, last = k;
+    first.end = 1000;
+    last.end = 1000 + Swim::Misses::CAP + 1;
+    Check(misses.entries.size() == Swim::Misses::CAP && !misses.Known(first, 3100) && misses.Known(last, 3100),
+        "at most a few, the oldest replaced first: two islands asked in turn are both kept");
+}
+
 int main()
 {
     Depths();
@@ -292,6 +394,7 @@ int main()
     Surfaces();
     Lines();
     Crossings();
+    Bridging();
     if (failures == 0)
         std::printf("ok\n");
     return failures;

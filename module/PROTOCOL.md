@@ -738,6 +738,46 @@ When no swim is clear the mesh's answer stands as it was. The audit's
 `move_swim` names the leg `across`, with the mesh's `meshStatus`
 (`end_reachable` for a walk that would have ended short) and, swum under,
 `underZ`.
+A move to ground the mesh does not link to the start's crosses the water
+between them, as a client's character walks in, swims across and climbs
+out. When the mesh refuses a move of the character's own as
+`path_incomplete` because the point's polygon lies on a closed island the
+start's cannot reach, the body is not under the surface, and the island has
+water polygons of its own, each of them (at most 128, those nearest the
+start first) is paired with the nearest water of the mesh within 25y across
+and 4y up or down that is not the island's (a pairing whose nearest water
+is a third island's is dropped, not paired again); the three shortest
+pairs, none within 4y of another at both ends, are tried in turn. A pair is
+taken when, judged in this order, its near side is not an island of its
+own, both ends are in water deep enough to swim, the swim between their
+surface holds is clear on the line or under what stands across it (judged
+as the crossing above), the mesh's route from where the body is reaches the
+near side, the mesh's route from the far side's hold reaches the point, and
+no shut door stands across the whole (a ghost's is not judged against
+doors): the walk to the near side, the swim, and the walk on are then the
+move. A leg the mesh refuses only for a ledge to fall from (`drop`, which
+`force` takes), or a whole a shut door alone stands across, is an offer:
+when no pair is taken the first offer is the answer (`drop` with its edge
+and step; `path_incomplete` with `door`, short of the door), as a move
+through water answers a leg's ledge or door, so the caller can force the
+ledge or open the door and ask again; a forced move then walks a ledge on
+either leg, the one offered and any on the other, which no caller has
+judged (a known limit). Otherwise the mesh's refusal stands. The whole search is held to one world tick's time for queued requests
+(20ms), read between its stages, so it overruns that by one stage at most;
+once spent it ends with the mesh's refusal (or an offer already found). A
+search that found nothing, with no offer and time left, is remembered for
+30s by what it depends on (the map, the start's polygon, the point's when
+a pair got as far as the walk on to it and else none, so that miss holds
+for any point on the island, the island's, the body's collision height,
+`force`; at most 8, the oldest
+replaced first, and a search on another map forgets them), and the same
+move asked again in that time is not searched again. The audit's
+`move_swim` names the leg `bridge`, with the island's and its water's
+polygon counts, the pairs found (`shores`), how many were tried, the near
+and far holds and `underZ` of the one taken, the `offer` answered, or the
+`reason` none was (`near_island`, `shallow`, `line`, a leg's own status,
+`walk_short`, `on_short`, `door`, `no_shore`, `budget`), `outcome` `known`
+for a remembered search, and `costUs`.
 The breath timer is the server's, from the body's depth, and its bars reach
 the client as ever (`SMSG_START_MIRROR_TIMER`); the module adds no limit of
 its own. A ghost is swum the same way: the core gives it water walking at
@@ -1664,7 +1704,9 @@ raised by its hover height (1y for a player) and so walked there
 Water walking is kept but not lived, a known gap: the walker's water test
 (Swimming, above) does not read it, so a water-walking body (every ghost,
 Water Walking, Levitate) is still swum under the surface at swim speed where
-a client runs on it at run speed.
+a client runs on it at run speed. The crossing to ground the mesh does not link
+(move_to, "Under the surface") inherits it: a ghost is swum across as every
+swimmer is (`Swim::Bridges` is where that would change).
 
 Knockbacks. `Unit::KnockbackFrom` (a knockback spell's effect; `Unit::JumpTo`
 too) sends a unit its client controls `SMSG_MOVE_KNOCK_BACK` (0x0EF):
@@ -1979,7 +2021,7 @@ session's own identity). Their `opcodeId`s are outside the real opcode range.
 | opcode | id | `data` fields |
 |---|---|---|
 | `WB_MOVE_PROGRESS` | 0xFF02 | `{ "moveId": <number>, "pos": { "x","y","z","o" }, "pathLength": <f>, "etaMs": <u64>, "mover": <guid-string>?, "flight": true? }` — at most 1/s while moving; `mover` only on a walk of another unit (a vehicle, a possessed unit: "Vehicles and possession"), whose position `pos` then is, and `flight` only when the leg is flown (that unit's, or the character's own: move_to, "Flying"); `pathLength` is the length in yards of the route the move walks (the resolved polyline, 3D), and `etaMs` how long the module's walker takes over it at the speeds it read at dispatch (move_to, "Walk time"), both the same on every event of the move; `etaMs` is absent when no speed could be read |
-| `WB_MOVE_RESULT` | 0xFF01 | `{ "moveId": <number>, "status": <str>, "pos": { "x","y","z","o" }, "meshZ": <f?>, "reachedPos": { "x","y","z" }? }` — `meshZ` only on `arrived` when the mesh z differed from the request; `reachedPos` on `path_incomplete` and `drop`; `"pathLength": <f>` and `"etaMs": <u64>` on the verdict of any move that was dispatched and walked (a refusal at planning has neither), the route's length in yards and its walk time as on `WB_MOVE_PROGRESS`; `"dz": <f>, "target": { "x","y","z" }` only on `drop` and on a `path_incomplete` refused for a climb (positive `dz`), plus `"safeFall": <u32>` when the character's own fall-height reduction (`SPELL_AURA_SAFE_FALL`, the client's buff frame) is non-zero, and `"surfaceZ": <f>` only when the step's foot lies under the ground surface at its x,y (the step is then refused forced or not); `"nearest": { "x","y","z" } | null` only on `target_off_mesh` (the walkable mesh point nearest the request within 20y, or `null` when none is); `"door": { "guid": <guid-string>, "entry": <u32>, "x","y","z" }` only on a `path_incomplete` at a door the server holds shut, that door and its position (`path_incomplete` below); `"onTransport": { "guid": <guid-string>, "entry": <u32> }` when the character ended the move aboard a transport; `"mover": <guid-string>` on any verdict of a walk of another unit (and on `controlling`, the unit the core holds), with `pos` that unit's, and `"flight": true` when the leg was flown, that unit's or the character's own ("Vehicles and possession"; move_to, "Flying"); `"swim": true` only on a `path_incomplete` refused at planning because a straight swim line through open water is clear only as far as `reachedPos` (move_to, "Under the surface"), or a flown line is clear only that far and its last clear point is in the water, where the flight swims (move_to, "Flying") |
+| `WB_MOVE_RESULT` | 0xFF01 | `{ "moveId": <number>, "status": <str>, "pos": { "x","y","z","o" }, "meshZ": <f?>, "reachedPos": { "x","y","z" }? }` — `meshZ` only on `arrived` when the mesh z differed from the request; `reachedPos` on `path_incomplete` and `drop`; `"pathLength": <f>` and `"etaMs": <u64>` on the verdict of any move that was dispatched and walked (a refusal at planning has neither), the route's length in yards and its walk time as on `WB_MOVE_PROGRESS`; `"dz": <f>, "target": { "x","y","z" }` only on `drop` and on a `path_incomplete` refused for a climb (positive `dz`), plus `"safeFall": <u32>` when the character's own fall-height reduction (`SPELL_AURA_SAFE_FALL`, the client's buff frame) is non-zero, and `"surfaceZ": <f>` only when the step's foot lies under the ground surface at its x,y (the step is then refused forced or not); `"nearest": { "x","y","z" } | null` only on `target_off_mesh` (the walkable mesh point nearest the request within 20y, or `null` when none is); `"door": { "guid": <guid-string>, "entry": <u32>, "x","y","z" }` only on a `path_incomplete` at a door the server holds shut, that door and its position (`path_incomplete` below); `"onTransport": { "guid": <guid-string>, "entry": <u32> }` when the character ended the move aboard a transport; `"mover": <guid-string>` on any verdict of a walk of another unit (and on `controlling`, the unit the core holds), with `pos` that unit's, and `"flight": true` when the leg was flown, that unit's or the character's own ("Vehicles and possession"; move_to, "Flying"); `"swimming": <bool>` on every verdict of the character's own move (never beside `mover`; not on `transferred` or `teleported`), whether the character swims: the swim flag its own movement packets carry, as the server records the last one sent (`Player::IsInWater`), or as the walk left it on a walk's verdict; `"swim": true` only on a `path_incomplete` refused at planning because a straight swim line through open water is clear only as far as `reachedPos` (move_to, "Under the surface"), or a flown line is clear only that far and its last clear point is in the water, where the flight swims (move_to, "Flying") |
 | `WB_RIDE_PROGRESS` | 0xFF05 | `{ "transportGuid": <guid-string>, "transportEntry": <u32>, "pos": { "x","y","z","o" } }` — at most 1/s while the character rides a transport and is not walking; the server-side position the transport carried it to |
 | `WB_TRANSPORT_PROGRESS` | 0xFF06 | `{ "guid": <guid-string>, "entry": <u32>, "pos": { "x","y","z","o" }, "progressMs": <u32>, "periodMs": <u32?>, "docked": <bool?>, "inRange": <bool?> }` — at most 1/s per session, one per transport on the character's map whose create block the session has received and that is within the map's visibility range of the character in 2D, measured to the box the core keeps around the car's model (`GameObjectModel::GetBounds`: axis-aligned around the model turned by its facing, so larger than the model on a car turned off the axes; the box boarding tests) where its model is loaded and to its position otherwise (`Map::GetVisibilityRange()`, the core's `Visibility.Distance.*` for the map — 100y on continents and 170y in instances by default — the distance the core sends every other object at; transports alone are sent map-wide) or is carrying it; a transport that leaves the range gets one last report with `"inRange": false` and no `docked` (its position as it left), then none until it is back: the car's current position on its `TransportAnimation.dbc` path (what a client animates locally from `pathProgress`), the clock and period, and `docked` when the keyframe segment the clock is on has no displacement (the car is dwelling at a platform; absent for transports without an animation path) |
 | `WB_AREATRIGGER` | 0xFF04 | `{ "triggerId": <u32>, "moveId": <number>, "pos": { "x","y","z","o" } }` — the character entered an `AreaTrigger.dbc` volume and `CMSG_AREATRIGGER` was sent for it (see below); `moveId` is the `move_to` that crossed into it, 0 when no move did (a taxi landing, a transport carrying the character, a teleport's arrival) |

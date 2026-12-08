@@ -11,8 +11,9 @@
 // liquid the server reads there, whether a point lies under the surface a
 // surface swimmer is held at, which route points are crossed at the surface
 // and where the walker holds the body over them, which legs a ground move
-// through water takes and which leg's refusal it answers with, and how far a
-// straight swim line is clear. The module reads the world (the
+// through water takes and which leg's refusal it answers with, how far a
+// straight swim line is clear, and which crossings a move to ground the mesh
+// does not link tries and how its legs join. The module reads the world (the
 // server's liquid query, its line of sight) and hands the numbers in; this
 // file only judges them, so it compiles and runs without an AzerothCore tree
 // (module/test/swim.cpp).
@@ -26,6 +27,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <vector>
 
 namespace WrathBench
 {
@@ -383,6 +385,189 @@ namespace WrathBench
             c.clear = true;
             c.under = true;
             return c;
+        }
+
+        // A crossing to ground the mesh does not link to the start's
+        // (Bridge): the mesh refused the move (`meshRefused`, path_incomplete)
+        // because the point's polygon lies on a closed island of it the start
+        // cannot reach (`targetOnIsland`), and the body is not under the
+        // surface, where the legs above already plan. Then a client's
+        // character walks into the water on its own side, swims across
+        // (Cross) to the island's water, climbs out and walks on to the
+        // point. Blackfathom's coast: the instance portal's ground and the
+        // temple pool's far side are one piece of mesh, the coast and the
+        // pool's near side another, a slab lying on the pool between them.
+        // Who may cross is this predicate alone: a water-walking body (every
+        // ghost) is swum as every swimmer is, the walker's known gap
+        // (PROTOCOL.md, "Water walking is kept but not lived").
+        inline bool Bridges(bool meshRefused, bool targetOnIsland, bool startBelow)
+        {
+            return meshRefused && targetOnIsland && !startBelow;
+        }
+
+        // One way across for Bridge: a point in water on the start's side
+        // (`near`) and the nearest point of the island's water to it
+        // (`far`), `yards` apart across.
+        struct Shore
+        {
+            WbVec near{};
+            WbVec far{};
+            float yards{0.0f};
+            uint64_t key{0}; // the caller's own: the near side's polygon
+        };
+
+        // The crossings Bridge tries, shortest first, at most `max` of them:
+        // a pair within `apart` yards of one already kept at both ends is the
+        // same crossing again and is not tried twice.
+        inline std::vector<Shore> Shortest(std::vector<Shore> shores, size_t max, float apart)
+        {
+            std::stable_sort(shores.begin(), shores.end(), [](Shore const& a, Shore const& b) { return a.yards < b.yards; });
+            auto close = [apart](WbVec const& a, WbVec const& b) {
+                return (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) <= apart * apart;
+            };
+            std::vector<Shore> kept;
+            for (Shore const& s : shores)
+            {
+                if (kept.size() >= max)
+                    break;
+                bool same = false;
+                for (Shore const& k : kept)
+                    same = same || (close(s.near, k.near) && close(s.far, k.far));
+                if (!same)
+                    kept.push_back(s);
+            }
+            return kept;
+        }
+
+        // One search's crossings tried in turn (Bridge): each crossing's
+        // `stages` judged in order, cheapest first, by `stage(i, k)`, which
+        // answers null when crossing i passes stage k and else why it does
+        // not; the first crossing that passes them all is taken. The search's
+        // time budget (`spent()`) is read before every stage, and once it is
+        // spent the search ends there, `budget` its reason, whatever is left.
+        struct Attempt
+        {
+            int taken{-1};                   // the crossing taken, or -1
+            char const* reason{"no_shore"};  // why none was: the last refusal, or `budget`
+            uint32_t tried{0};
+            bool spent{false};
+        };
+
+        template <class Spent, class Stage>
+        Attempt TryShores(size_t count, uint32_t stages, Spent&& spent, Stage&& stage)
+        {
+            Attempt a;
+            for (size_t i = 0; i < count; ++i)
+            {
+                ++a.tried;
+                bool passed = true;
+                for (uint32_t k = 0; k < stages && passed; ++k)
+                {
+                    if (spent())
+                    {
+                        a.reason = "budget";
+                        a.spent = true;
+                        return a;
+                    }
+                    if (char const* why = stage(i, k))
+                    {
+                        a.reason = why;
+                        passed = false;
+                    }
+                }
+                if (passed)
+                {
+                    a.taken = int(i);
+                    a.reason = "";
+                    return a;
+                }
+            }
+            return a;
+        }
+
+        // What a search that found no crossing depends on (Bridge's misses):
+        // the map, the start's polygon, the point's polygon (0 when no
+        // crossing got as far as the walk on to it, so the miss is the
+        // island's for any point on it) and the island's least one, the body's collision height in centimetres (a mount or a
+        // form changes which water is deep enough to swim and which lines are
+        // clear) and whether ledges were walked (`force`).
+        struct MissKey
+        {
+            uint32_t map{0};
+            uint64_t start{0};
+            uint64_t end{0};
+            uint64_t island{0};
+            int32_t heightCm{0};
+            bool force{false};
+
+            bool operator==(MissKey const& o) const
+            {
+                return map == o.map && start == o.start && end == o.end && island == o.island && heightCm == o.heightCm
+                    && force == o.force;
+            }
+        };
+
+        // The searches that found no crossing, so the same move asked again
+        // (a grid of probes) does not search again: at most CAP of them, each
+        // for LIFE_MS, the oldest replaced first. A lookup on another map
+        // than an entry's drops the entry: a map change clears them.
+        struct Misses
+        {
+            static constexpr size_t CAP = 8;
+            static constexpr int64_t LIFE_MS = 30000;
+            struct Entry
+            {
+                MissKey key;
+                int64_t until{0};
+            };
+            std::vector<Entry> entries;
+
+            bool Known(MissKey const& k, int64_t nowMs)
+            {
+                entries.erase(std::remove_if(entries.begin(), entries.end(),
+                    [&](Entry const& e) { return e.until <= nowMs || e.key.map != k.map; }), entries.end());
+                return std::any_of(entries.begin(), entries.end(), [&](Entry const& e) { return e.key == k; });
+            }
+
+            void Remember(MissKey const& k, int64_t nowMs)
+            {
+                entries.erase(std::remove_if(entries.begin(), entries.end(), [&](Entry const& e) { return e.key == k; }),
+                    entries.end());
+                if (entries.size() >= CAP)
+                    entries.erase(std::min_element(entries.begin(), entries.end(),
+                        [](Entry const& a, Entry const& b) { return a.until < b.until; }));
+                entries.push_back(Entry{ k, nowMs + LIFE_MS });
+            }
+        };
+
+        // A route of several legs as one (Bridge): `more` appended to
+        // `points`, its segments' swim flags (`moreSegs`, none meaning all
+        // walked) to `segs`, so `segs` keeps one flag per segment. A leg that
+        // begins where the route ends (within a few hundredths) starts from
+        // that point; one that does not is joined by a segment flagged
+        // `joint`.
+        inline void Join(std::vector<WbVec>& points, std::vector<uint8_t>& segs, std::vector<WbVec> const& more,
+            std::vector<uint8_t> const& moreSegs, uint8_t joint)
+        {
+            if (more.empty())
+                return;
+            size_t from = 0;
+            if (!points.empty())
+            {
+                WbVec const& end = points.back();
+                WbVec const& start = more.front();
+                float const dx = start.x - end.x, dy = start.y - end.y, dz = start.z - end.z;
+                if (dx * dx + dy * dy + dz * dz <= 0.05f * 0.05f)
+                    from = 1;
+                else
+                    segs.push_back(joint);
+            }
+            for (size_t i = from; i < more.size(); ++i)
+            {
+                points.push_back(more[i]);
+                if (i > 0)
+                    segs.push_back(i - 1 < moreSegs.size() ? moreSegs[i - 1] : 0);
+            }
         }
     }
 }

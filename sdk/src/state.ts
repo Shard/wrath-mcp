@@ -161,6 +161,9 @@ import {
 import { STREAM_GAP, type StreamEvent } from "./events";
 import { resolveName, type Resolution } from "./resolve";
 
+/** `MOVEMENTFLAG_SWIMMING`: the swim flag on a movement packet's flags. */
+const MOVEFLAG_SWIMMING = 0x00200000;
+
 /**
  * A state *query* has no refusal channel — it answers a row or `undefined` —
  * so both "nothing answers to that" and "two things do" read as `undefined`,
@@ -4043,6 +4046,10 @@ export class StateCache {
         // a map change; the next control update says the rest.
         this.self.control = undefined;
         this.self.vehicle = undefined;
+        // A far port starts the character's movement over where it lands:
+        // not swimming until its own packets say so again. A login's create
+        // block seeds the flags whole.
+        if (event.opcode === "SMSG_NEW_WORLD") this.setOwnSwimFlag(false, event.seq, event.ts);
         return;
       }
       case "SMSG_TRANSFER_PENDING": {
@@ -5021,6 +5028,18 @@ export class StateCache {
         // The character moving under its own control is off any server
         // spline, so a later landing has nothing to put it at.
         this.endSelfSpline();
+        // Our own swim flag as this client's packets carry it: a verdict's
+        // `swimming` on the character's own move, or a landing in deep water
+        // (`MSG_MOVE_START_SWIM`) or on ground (`MSG_MOVE_FALL_LAND`).
+        const swimming =
+          event.opcode === "WB_MOVE_RESULT"
+            ? (event.data as { swimming?: boolean }).swimming
+            : (event.data as { opcode?: string }).opcode === "MSG_MOVE_START_SWIM"
+            ? true
+            : (event.data as { opcode?: string }).opcode === "MSG_MOVE_FALL_LAND"
+            ? false
+            : undefined;
+        if (swimming !== undefined && d.mover === undefined) this.setOwnSwimFlag(swimming, event.seq, event.ts);
         if (event.opcode === "WB_MOVE_RESULT" && (d.status === "transferred" || d.status === "teleported")) return;
         this.applySelfPosition(d.pos, event.seq, event.ts);
         return;
@@ -5172,6 +5191,9 @@ export class StateCache {
             // takes the character off any spline it was on.
             this.endSelfSpline();
             this.applySelfPosition(d.pos, event.seq, event.ts);
+            // The flags the server holds for us at the arrival: our movement
+            // flags from here, the swim flag among them.
+            this.self.fields.set("moveFlags", { value: d.flags, seq: event.seq, ts: event.ts });
             this.placeGraveyard(true);
             return;
           }
@@ -5654,6 +5676,20 @@ export class StateCache {
     const s = this.selfSpline;
     if (s === undefined || s.durationMs === undefined) return;
     this.self.taxiEta = { value: { durationMs: s.durationMs, landsAt: s.ts + s.durationMs }, seq: s.seq, ts: s.ts };
+  }
+
+  /**
+   * The swim flag (`MOVEMENTFLAG_SWIMMING`) on our own movement flags
+   * (`state.self.fields` `moveFlags`), which a login's create block seeds and
+   * this client's own swimming then changes: set or cleared as its packets
+   * carry it. The other flags stand as last seeded; before a create block
+   * has seeded them there are none to change.
+   */
+  private setOwnSwimFlag(swimming: boolean, seq: number, ts: number): void {
+    const flags = this.self.fields.get("moveFlags")?.value;
+    if (flags === undefined) return;
+    const value = swimming ? (flags | MOVEFLAG_SWIMMING) >>> 0 : (flags & ~MOVEFLAG_SWIMMING) >>> 0;
+    this.self.fields.set("moveFlags", { value, seq, ts });
   }
 
   /** The character is off its server spline: nothing left to land on, no ETA. */

@@ -298,4 +298,56 @@ namespace WbNav
             *islandPolys = uint32_t(island.size());
         return true;
     }
+
+    namespace
+    {
+        // Water polygons only, none of a set (NearestWater).
+        class WaterFilter : public dtQueryFilter
+        {
+        public:
+            explicit WaterFilter(std::unordered_set<dtPolyRef> const& barred) : _barred(barred)
+            {
+                setIncludeFlags(WATER_FLAG);
+                setExcludeFlags(0);
+            }
+            bool passFilter(dtPolyRef const ref, dtMeshTile const* tile, dtPoly const* poly) const override
+            {
+                // The flag test first: it is a mask, the set a hash lookup.
+                return dtQueryFilter::passFilter(ref, tile, poly) && !_barred.count(ref);
+            }
+
+        private:
+            std::unordered_set<dtPolyRef> const& _barred;
+        };
+    }
+
+    void WaterPolys(dtNavMesh const* navMesh, std::vector<dtPolyRef> const& polys, std::vector<dtPolyRef>& refs,
+        std::vector<float>& centres)
+    {
+        for (dtPolyRef ref : polys)
+        {
+            dtMeshTile const* tile = nullptr;
+            dtPoly const* poly = nullptr;
+            if (dtStatusFailed(navMesh->getTileAndPolyByRef(ref, &tile, &poly)) || !(poly->flags & WATER_FLAG)
+                || poly->getType() != DT_POLYTYPE_GROUND || poly->vertCount == 0)
+                continue;
+            float c[3] = { 0.0f, 0.0f, 0.0f };
+            for (int i = 0; i < poly->vertCount; ++i)
+                dtVadd(c, c, &tile->verts[poly->verts[i] * VERTS]);
+            dtVscale(c, c, 1.0f / float(poly->vertCount));
+            refs.push_back(ref);
+            centres.insert(centres.end(), c, c + VERTS);
+        }
+    }
+
+    bool NearestWater(dtNavMeshQuery const* query, float const* point, float const* extents,
+        std::unordered_set<dtPolyRef> const& barred, dtPolyRef* refOut, float* pointOut)
+    {
+        WaterFilter const filter(barred);
+        dtPolyRef ref = 0;
+        if (dtStatusFailed(query->findNearestPoly(point, extents, &filter, &ref, pointOut)) || ref == 0)
+            return false;
+        *refOut = ref;
+        return true;
+    }
 }
