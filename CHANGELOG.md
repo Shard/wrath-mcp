@@ -832,6 +832,21 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Fixed
 
+- A move walks round a door-type object standing in the open instead of
+  being refused at it. The door test refused any route a shut
+  `GAMEOBJECT_TYPE_DOOR` model stood across, and not every such object is
+  in a doorway: a boss's ice block, summoned on a frozen player for the
+  raid to hide behind (entry 181247; another raid's, 201722, is the same), is
+  type 0, held shut and standing on open floor, so every move to cover
+  behind it answered `path_incomplete` naming it as a closed door to open.
+  A route a shut door stops is now first tried round the door's model
+  bounds, grown by the body's radius and 0.5y, each leg planned over the
+  mesh, at most the box's width and depth and 5y longer than the segment
+  it replaces, and taken only when the unchanged door test passes the whole
+  of it; the same at walk time for a door that shuts across a walk. A door
+  shut across a doorway has no such way, so it still ends the route short
+  of it with `door`, as before. `move_door` carries `around`, how many were
+  walked round. Wire protocol unchanged.
 - A move crosses water to ground the mesh does not link to the start's.
   The swims across unlinked water (below) started only from a body already
   swimming and only toward water, so a character on the shore, or a ghost

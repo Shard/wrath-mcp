@@ -2153,8 +2153,19 @@ at the top of this document.
   (`GameObjectModel::intersectRay`), which sees a door only while its
   collision is on: shut (`GO_STATE_READY`), spawned, in the mover's phase,
   and not switched off by a `disables` entry. A door with no collision model
-  is not seen, as the core's line of sight does not see it. The first shut
-  door across the route answers `path_incomplete` with `reachedPos` 1y short
+  is not seen, as the core's line of sight does not see it. Not every object
+  the core types a door stands in a doorway: a boss's ice block, summoned for
+  a raid to hide behind, is one too, held shut on open floor, and a client
+  walks round it. So a route a shut door stops is first tried round the
+  door's model bounds, grown by the body's radius and 0.5y: one side's
+  corners and then the other's, each leg planned over the mesh (a corner the
+  mesh does not hold within 0.5y, or a leg with a ledge, is no way), no more
+  than the box's width and depth and 5y longer than the segment it replaces,
+  and taken only when the same door test passes the whole of it. A door shut
+  across a doorway has no such way (the leg past its side meets the wall),
+  so it still ends the route; so does a door met again after its way round,
+  one on a straight swim line, and a fifth on one route. The first shut
+  door across the route that is not walked round answers `path_incomplete` with `reachedPos` 1y short
   of its face along the route (or the start of the segment it stands across,
   when that is nearer) and the door as `door` (its guid, entry and
   position), and nothing moved; `force` does not pass it (it is for ledges).
@@ -2166,7 +2177,9 @@ at the top of this document.
   standing against its outer face is not let through. A door that shuts
   across a walk already dispatched, or one whose grid was not loaded when it
   was planned, is found by the same test as the walk enters each segment and
-  on every tick along it: the walk runs on to 1y short of the door's face,
+  on every tick along it, and is walked round from where the body is when it
+  can be, as at planning (once a door each walk); otherwise the walk runs on
+  to 1y short of the door's face,
   stops there as at any route's end, and answers `path_incomplete` with that
   point as `reachedPos` and the door as `door`, after part of the walk (one
   that shuts within a tick of the body reaching it is not caught). Logged as
@@ -3149,9 +3162,13 @@ collision model within 20y of the route's extent; the door test under
 one stops the route), `scanned` (the game objects the grid search visited),
 `doors` (the doors among them) and `costUs`, and when one does, `door` (its
 guid), `entry`, `seg` (the route segment it stands across), `along` (yards
-from that segment's start to its face) and `reachedPos`. A door found shut
-during the walk logs the same record with `walking: true` and no search
-figures. A ghost's route is not tested and logs none.
+from that segment's start to its face) and `reachedPos`; `around` is how
+many door-type objects the route was taken round, when any were (the route
+`move_path` logs is then the one round them). A door found shut during the
+walk logs the same record with `walking: true` and no search figures, and
+one walked round from there logs `walking: true`, `shut: false`,
+`around: 1`, `door`, `entry`, `seg`, `along` and `pointCount` (the way
+round's points). A ghost's route is not tested and logs none.
 Each `move_to` that reaches the mesh also logs one `op: "move_path"` record at
 dispatch — `moveId`, `status` (`"ok"` when the walk was dispatched, else the
 `WB_MOVE_RESULT` status), `pointCount`, `points` (the resolved polyline,

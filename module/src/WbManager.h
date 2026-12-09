@@ -185,6 +185,7 @@ namespace WrathBench
         std::vector<uint64_t> doors; // ... the doors whose model bounds its body line crosses, open or shut, by guid
         bool doorStop{false};       // a door shut across the walk: the route ends short of it and the verdict is `path_incomplete`
         DoorStopRec door;           // ... that door
+        std::vector<uint64_t> doorsAround; // the door-type objects this walk has tried to go round as it went (TickMover), by guid
     };
 
     // Per-token headless session. See docs/METHODOLOGY.md ("Client fidelity")
