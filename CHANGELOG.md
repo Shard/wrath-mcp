@@ -841,12 +841,18 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
   behind it answered `path_incomplete` naming it as a closed door to open.
   A route a shut door stops is now first tried round the door's model
   bounds, grown by the body's radius and 0.5y, each leg planned over the
-  mesh, at most the box's width and depth and 5y longer than the segment
-  it replaces, and taken only when the unchanged door test passes the whole
-  of it, along its middle and along both sides of the body; the same at walk time for a door that shuts across a walk. A door
-  shut across a doorway has no such way, so it still ends the route short
-  of it with `door`, as before. `move_door` carries `around`, how many were
-  walked round. Wire protocol unchanged.
+  mesh, a side given up once its walk is the box's width and depth and 5y
+  longer than the segment it replaces, and taken only when no segment of it
+  runs through the door's own bounds and the unchanged door test passes it
+  along its middle and along both sides of the body; the same at walk time
+  for a door that shuts across a walk. A door shut across a doorway has no
+  such way, so it still ends the route short of it with `door`, as before.
+  `move_door` carries `around`, how many were walked round. The `door` on a
+  `path_incomplete` carries `createdByGuid` when the object was summoned
+  (its `OBJECT_FIELD_CREATED_BY`, as every client is sent it), and the
+  SDK's hint for such a door no longer suggests opening it with `interact`;
+  a door of the map keeps that sentence. Wire protocol unchanged (an
+  addition).
 - A move crosses water to ground the mesh does not link to the start's.
   The swims across unlinked water (below) started only from a body already
   swimming and only toward water, so a character on the shore, or a ghost

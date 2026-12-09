@@ -142,6 +142,7 @@ namespace WrathBench
         uint64_t guid{0};
         uint32 entry{0};
         float x{0}, y{0}, z{0};     // the door's own position
+        uint64_t createdBy{0};      // OBJECT_FIELD_CREATED_BY, as every client in range is sent it: who summoned it, 0 for a door of the map
     };
 
     // Per-session synthesized-movement state. Touched only on the

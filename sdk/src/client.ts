@@ -1600,12 +1600,17 @@ const DOOR_HINT_HEAD = "a closed door";
  */
 export function doorHint(p: MovePoint, d: MoveResultData, name?: string, opens?: string): string {
   const door = d.door!;
+  // A summoned object (`createdByGuid`: a boss's ice block) is not offered as
+  // a door to open: the module refuses a walk at one only when no way round
+  // it was found, and opening it is not how a player gets past it. A door of
+  // the map keeps the sentence.
+  if (door.createdByGuid !== undefined && door.createdByGuid !== "0") opens = "";
   const who = name !== undefined && name !== "" ? `${name} (entry ${door.entry})` : `entry ${door.entry}`;
   const r = d.reachedPos;
   return (
     `${DOOR_HINT_HEAD}, ${who}, at (${fmtXY(door)}, z ${door.z.toFixed(1)}) stands across the route to (${fmtXY(p)})` +
     (r ? `; the walk stops short of it at reachedPos (${fmtXY(r)}, z ${r.z.toFixed(1)})` : "") +
-    `. ${opens ?? `Open it with interact("${door.guid}"), or find what opens it.`}`
+    (opens === "" ? "." : `. ${opens ?? `Open it with interact("${door.guid}"), or find what opens it.`}`)
   );
 }
 

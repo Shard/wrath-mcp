@@ -42,11 +42,14 @@ namespace WrathBench
 {
     namespace Door
     {
-        // The object's model bounds across the ground (the world-space box
-        // the core's dynamic tree holds it by, GameObjectModel::GetBounds).
+        // The object's model bounds (the world-space box the core's dynamic
+        // tree holds it by, GameObjectModel::GetBounds). The ways round are
+        // picked across the ground; the height bounds the geometric guard
+        // (Enters), which tests a line at mid-body as the door test does.
         struct Box
         {
             float lowX{0}, lowY{0}, highX{0}, highY{0};
+            float lowZ{-1e9f}, highZ{1e9f};
         };
 
         // The way around keeps the body this far clear of the box, past its
@@ -59,8 +62,8 @@ namespace WrathBench
         // mesh's legs bend round what stands near. Longer is another way to
         // the end, not a way around the object, and is not taken.
         inline constexpr float AROUND_SLACK = 5.0f;
-        // At most this many objects are walked around on one route; the next
-        // stops it short, as a door does.
+        // At most this many objects are walked around on one route (or one
+        // walk), each once; the next stops it short, as a door does.
         inline constexpr uint32_t AROUND_MAX = 4;
 
         inline float Length(std::vector<WbVec> const& pts)
@@ -161,26 +164,138 @@ namespace WrathBench
             return out;
         }
 
+        // Whether `p`, `lift` over its feet, lies in `box`.
+        inline bool Inside(Box const& box, WbVec const& p, float lift)
+        {
+            float const z = p.z + lift;
+            return p.x > box.lowX && p.x < box.highX && p.y > box.lowY && p.y < box.highY && z > box.lowZ && z < box.highZ;
+        }
+
+        // Whether the line p to q, `lift` over it, runs through `box` (the
+        // core's own reading of a door's bounds against a line,
+        // DoorBoundsCrossed, clipped here so it can be tested).
+        inline bool Enters(Box const& box, WbVec const& p, WbVec const& q, float lift)
+        {
+            float t0 = 0.0f, t1 = 1.0f;
+            float const from[3] = { p.x, p.y, p.z + lift };
+            float const d[3] = { q.x - p.x, q.y - p.y, q.z - p.z };
+            float const lo[3] = { box.lowX, box.lowY, box.lowZ };
+            float const hi[3] = { box.highX, box.highY, box.highZ };
+            for (int k = 0; k < 3; ++k)
+            {
+                if (std::fabs(d[k]) < 1e-9f)
+                {
+                    if (from[k] <= lo[k] || from[k] >= hi[k])
+                        return false;
+                    continue;
+                }
+                float a = (lo[k] - from[k]) / d[k], b = (hi[k] - from[k]) / d[k];
+                if (a > b)
+                    std::swap(a, b);
+                t0 = std::max(t0, a);
+                t1 = std::min(t1, b);
+                if (t1 - t0 <= 1e-5f)
+                    return false;
+            }
+            return true;
+        }
+
+        // Whether a way round a door is taken (`own` the door's own box, not
+        // grown). Three tests, each of which only ever refuses:
+        //  - geometry: no segment runs through `own`, `lift` over the route,
+        //    but the first few while they start inside it (a body inside the
+        //    box walks out). A way round never needs to enter it, and a leg
+        //    back through a doorway always does, so a door whose model the
+        //    line test misses (bars, gaps at body height) is still refused;
+        //  - the door test along the middle, `line(way, true)`, as every
+        //    route is judged (a body leaving a model it is inside is let out);
+        //  - the door test along both of the body's sides, `radius` out
+        //    (Offset), `line(side, false)`: with no such exemption, so a side
+        //    that starts inside a model is stopped by it.
+        template <class Line>
+        bool Accepts(std::vector<WbVec> const& way, Box const& own, float lift, float radius, Line&& line)
+        {
+            size_t i = 0;
+            while (i + 1 < way.size() && Inside(own, way[i], lift))
+                ++i;
+            for (; i + 1 < way.size(); ++i)
+                if (Enters(own, way[i], way[i + 1], lift))
+                    return false;
+            return line(way, true) && line(Offset(way, radius), false) && line(Offset(way, -radius), false);
+        }
+
+        // Where the segment a to b runs through `box` grown by `pad`, across
+        // the ground, as fractions of it (`in` at 0 when a is inside, `out`
+        // at 1 when b is); false when it does not.
+        inline bool Crossing(Box const& box, WbVec const& a, WbVec const& b, float pad, float* in, float* out)
+        {
+            float t0 = 0.0f, t1 = 1.0f;
+            float const from[2] = { a.x, a.y };
+            float const d[2] = { b.x - a.x, b.y - a.y };
+            float const lo[2] = { box.lowX - pad, box.lowY - pad };
+            float const hi[2] = { box.highX + pad, box.highY + pad };
+            for (int k = 0; k < 2; ++k)
+            {
+                if (std::fabs(d[k]) < 1e-9f)
+                {
+                    if (from[k] <= lo[k] || from[k] >= hi[k])
+                        return false;
+                    continue;
+                }
+                float u = (lo[k] - from[k]) / d[k], v = (hi[k] - from[k]) / d[k];
+                if (u > v)
+                    std::swap(u, v);
+                t0 = std::max(t0, u);
+                t1 = std::min(t1, v);
+                if (t1 <= t0)
+                    return false;
+            }
+            *in = t0;
+            *out = t1;
+            return true;
+        }
+
+        inline WbVec Along(WbVec const& a, WbVec const& b, float t)
+        {
+            return { a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t };
+        }
+
         // A way from a to b around `box` grown by `pad`, into `out` (a first,
-        // b last), or false when neither side has one. Each side's corners
-        // are walked to in turn and then b, each leg planned by
+        // b last), or false when neither side has one. The way keeps to the
+        // segment up to where it meets the grown box and from where it leaves
+        // it, and goes round the box between: from the point it meets it,
+        // each side's corners are walked to in turn and then the point it
+        // leaves it (or b, when b is inside), each leg planned by
         // `leg(from, to, piece)`: the walk from `from` to `to` (or to the
-        // walkable point the planner settles `to` on) into `piece`, its first
-        // point `from`, false when there is none. A side is taken when every
-        // leg is planned, the whole is no longer than the straight segment by
+        // walkable point the planner settles `to` on) into `piece`, `from`
+        // first and at least one point past it, false when there is none (a
+        // piece that does not hold that is no leg). A side is given up as
+        // soon as its walk so far is longer than the straight segment by
         // more than the grown box's width and depth and AROUND_SLACK, and
-        // `clear(route)` passes it: the door test, which this file never
-        // replaces, so no way it takes runs through a shut door.
+        // taken when every leg is planned within that and `clear(way)` passes
+        // the way from a to where it leaves the box (Accepts, the door test,
+        // which this file never replaces), so no way it takes runs through a
+        // shut door. The rest of the segment past the box is the mesh's own,
+        // judged with the whole route after the splice (RouteAround), where a
+        // second object on it is walked round in turn.
         template <class Leg, class Clear>
         bool Around(Box const& box, WbVec const& a, WbVec const& b, float pad, Leg&& leg, Clear&& clear, std::vector<WbVec>& out)
         {
+            float tIn = 0.0f, tOut = 1.0f;
+            if (!Crossing(box, a, b, pad, &tIn, &tOut))
+                return false;
+            WbVec const enter = Along(a, b, tIn), leave = Along(a, b, tOut);
+            bool const past = tOut < 1.0f;
             float const straight = Length({ a, b });
             float const limit = straight + (box.highX - box.lowX + 2.0f * pad) + (box.highY - box.lowY + 2.0f * pad) + AROUND_SLACK;
             for (std::vector<WbVec> way : Sides(box, a, b, pad))
             {
-                way.push_back(b);
+                way.push_back(leave);
                 std::vector<WbVec> route{ a };
+                if (tIn > 0.0f)
+                    route.push_back(enter);
                 std::vector<WbVec> piece;
+                float walked = Length(route) + (past ? Length({ leave, b }) : 0.0f);
                 bool planned = true;
                 for (WbVec const& to : way)
                 {
@@ -190,18 +305,103 @@ namespace WrathBench
                         planned = false;
                         break;
                     }
+                    walked += Length(piece);
                     route.insert(route.end(), piece.begin() + 1, piece.end());
+                    if (walked > limit)
+                    {
+                        planned = false;
+                        break;
+                    }
                 }
                 if (!planned)
                     continue;
-                // The rest of the route goes on from b itself.
-                route.back() = b;
-                if (Length(route) > limit || !clear(route))
+                // The segment goes on from where it leaves the box itself.
+                route.back() = leave;
+                if (!clear(route))
                     continue;
+                if (past)
+                    route.push_back(b);
                 out = std::move(route);
                 return true;
             }
             return false;
+        }
+
+        // Whether the door `id` may be tried round, given the ones `tried`
+        // already on this route or walk: at most AROUND_MAX, each once. A
+        // door tried is added.
+        inline bool MayTry(std::vector<uint64_t>& tried, uint64_t id)
+        {
+            if (tried.size() >= AROUND_MAX || std::find(tried.begin(), tried.end(), id) != tried.end())
+                return false;
+            tried.push_back(id);
+            return true;
+        }
+
+        // A way round (`way`, a..b of segment `seg`) put in a route in place
+        // of that segment; `swimSegs` (one a segment, possibly shorter than
+        // the route: the rest walk) takes a walk for each new segment where it
+        // covers `seg`. A way round is never taken on a swim line.
+        inline void Splice(std::vector<WbVec>& pts, std::vector<uint8_t>& swimSegs, size_t seg, std::vector<WbVec> const& way)
+        {
+            if (way.size() < 2 || seg + 1 >= pts.size())
+                return;
+            pts.insert(pts.begin() + seg + 1, way.begin() + 1, way.end() - 1);
+            if (seg < swimSegs.size())
+                swimSegs.insert(swimSegs.begin() + seg + 1, way.size() - 2, uint8_t(0));
+        }
+
+        // The same during a walk, the body at `way.front()` on segment `seg`:
+        // that segment now ends where the body is, and the way's corners and
+        // then the segment's end follow, so the walker, at the end of the
+        // shortened segment, goes on round on its next step.
+        inline void SpliceWalk(std::vector<WbVec>& pts, std::vector<uint8_t>& swimSegs, size_t seg, std::vector<WbVec> const& way)
+        {
+            if (way.size() < 2 || seg + 1 >= pts.size())
+                return;
+            pts.insert(pts.begin() + seg + 1, way.begin(), way.end() - 1);
+            if (seg < swimSegs.size())
+                swimSegs.insert(swimSegs.begin() + seg + 1, way.size() - 1, uint8_t(0));
+        }
+
+        // Where a shut door stops a route: the segment it stands across and
+        // the door.
+        struct Stop
+        {
+            size_t seg{0};
+            uint64_t id{0};
+        };
+
+        // The first shut door on a route that the route cannot be taken
+        // round, into `stop`; false when none stands across it.
+        // `firstShut(pts, stop)` is the door test over the whole route;
+        // `wayRound(stop, a, b, way)` the way round that door from a to b
+        // (Around); `spent()` whether the caller's time is up. Each way found
+        // is spliced in (Splice) and the route judged again from the start. A
+        // door on a swim line, one tried before (MayTry), one past
+        // AROUND_MAX, one met with the time spent, or one with no way round
+        // stops the route. `around` counts the ways spliced.
+        template <class FirstShut, class WayRound, class Spent>
+        bool RouteAround(std::vector<WbVec>& pts, std::vector<uint8_t>& swimSegs, Stop& stop, uint32_t* around,
+            FirstShut&& firstShut, WayRound&& wayRound, Spent&& spent)
+        {
+            *around = 0;
+            std::vector<uint64_t> tried;
+            for (;;)
+            {
+                if (!firstShut(pts, stop))
+                    return false;
+                if (stop.seg + 1 >= pts.size())
+                    return true;
+                bool const swimLine = stop.seg < swimSegs.size() && swimSegs[stop.seg] != 0;
+                if (swimLine || spent() || !MayTry(tried, stop.id))
+                    return true;
+                std::vector<WbVec> way;
+                if (!wayRound(stop, pts[stop.seg], pts[stop.seg + 1], way) || way.size() < 2)
+                    return true;
+                Splice(pts, swimSegs, stop.seg, way);
+                ++*around;
+            }
         }
     }
 }
