@@ -3295,20 +3295,27 @@ namespace WrathBench
 
     // The way from a to b round `door`'s model bounds, grown by the body's
     // radius and Door::AROUND_CLEARANCE, into `out` (a first, b last), that
-    // the door test passes whole; false when there is none.
+    // the door test passes whole: along its middle, as every route is
+    // judged, and along both of the body's sides (Door::Offset, the body's
+    // radius out), since a way round heads for a door's edge and a gap there
+    // the middle line threads may be narrower than the body. False when
+    // there is none.
     static bool WayAroundDoor(Unit* mover, GameObject const* door, WbVec const& a, WbVec const& b, std::vector<WbVec>& out)
     {
         if (!door || !door->m_model)
             return false;
         G3D::AABox const& bounds = door->m_model->GetBounds();
         Door::Box const box{ bounds.low().x, bounds.low().y, bounds.high().x, bounds.high().y };
-        float const pad = mover->GetBoundaryRadius() + Door::AROUND_CLEARANCE;
+        float const radius = mover->GetBoundaryRadius();
+        float const pad = radius + Door::AROUND_CLEARANCE;
         return Door::Around(box, a, b, pad,
             [&](WbVec const& p, WbVec const& q, std::vector<WbVec>& piece) { return PlanLeg(mover, p, q, piece); },
             [&](std::vector<WbVec> const& way) {
                 DoorHit h;
                 uint32 scanned = 0, near = 0;
-                return !FirstShutDoor(mover, way, h, &scanned, &near);
+                return !FirstShutDoor(mover, way, h, &scanned, &near)
+                    && !FirstShutDoor(mover, Door::Offset(way, radius), h, &scanned, &near)
+                    && !FirstShutDoor(mover, Door::Offset(way, -radius), h, &scanned, &near);
             },
             out);
     }

@@ -21,9 +21,11 @@
 // client's character walks around it. So a route a shut door-type object
 // stops is first tried around the object's box, one side and then the other,
 // each leg planned over the mesh, and the way is taken only when the door
-// test passes it whole. A door shut across a doorway has no way around: a leg
-// past its side runs into the wall the mesh stops at, or the way back through
-// the doorway is the door again, and the route ends short of it as before.
+// test passes it whole, along its middle and along both of the body's sides.
+// A door shut across a doorway has no way around: the mesh, which has no
+// door, plans the leg from one of its sides to the other back through the
+// doorway, the door test refuses that, and the route ends short of the door
+// as before. Every way taken has passed the door test; nothing here relaxes it.
 
 #ifndef MOD_WRATHBENCH_WBDOOR_H
 #define MOD_WRATHBENCH_WBDOOR_H
@@ -131,6 +133,32 @@ namespace WrathBench
             if (ways.size() == 2 && walk(ways[1]) < walk(ways[0]))
                 std::swap(ways[0], ways[1]);
             return ways;
+        }
+
+        // The line `by` yards to the left of `route` (to its right when
+        // negative), across the ground: each segment moved sideways by its
+        // own normal, joined end to start where the route turns. The door
+        // test is one line at mid-body, and a way round heads for a door's
+        // edge on purpose, so the module tests the way's two sides as well:
+        // a gap between a door's edge and a wall that the middle line threads
+        // and the body does not fit through is no way. Segments of no length
+        // across the ground are left out.
+        inline std::vector<WbVec> Offset(std::vector<WbVec> const& route, float by)
+        {
+            std::vector<WbVec> out;
+            for (size_t i = 0; i + 1 < route.size(); ++i)
+            {
+                WbVec const& p = route[i];
+                WbVec const& q = route[i + 1];
+                float const dx = q.x - p.x, dy = q.y - p.y;
+                float const len = std::sqrt(dx * dx + dy * dy);
+                if (!(len > 1e-4f))
+                    continue;
+                float const nx = -dy / len * by, ny = dx / len * by;
+                out.push_back({ p.x + nx, p.y + ny, p.z });
+                out.push_back({ q.x + nx, q.y + ny, q.z });
+            }
+            return out;
         }
 
         // A way from a to b around `box` grown by `pad`, into `out` (a first,

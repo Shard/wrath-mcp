@@ -16,7 +16,7 @@
  * answers with and how far a straight swim line is clear, checked by
  * `module/test/swim.cpp`. And `module/src/WbDoor.h` picks the way round a
  * shut door-type object standing in the open (a boss's ice block), never one
- * through a doorway's wall or another shut door, checked by
+ * the door test refuses, checked by
  * `module/test/door.cpp`.
  *
  * The module proper builds only inside an AzerothCore tree, so this is one of
@@ -59,4 +59,4 @@ test.skipIf(compiler === null)("a transport's range is measured to its car's mod
 
 test.skipIf(compiler === null)("a swim through open water: the core's swim test, the surface hold, the points crossed at the surface, the legs a move takes and the refusal it answers with, a line clear to the last sample in the water", () => buildAndRun("swim"), 60_000);
 
-test.skipIf(compiler === null)("a shut door-type object on open floor is walked round, a door shut across a doorway is not: the way round meets the wall, and no way runs through another shut door", () => buildAndRun("door"), 60_000);
+test.skipIf(compiler === null)("a shut door-type object on open floor is walked round, a door shut across a doorway is not: the way back through the doorway fails the door test, along the body's sides too, and no way runs through another shut door", () => buildAndRun("door"), 60_000);

@@ -843,7 +843,7 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
   bounds, grown by the body's radius and 0.5y, each leg planned over the
   mesh, at most the box's width and depth and 5y longer than the segment
   it replaces, and taken only when the unchanged door test passes the whole
-  of it; the same at walk time for a door that shuts across a walk. A door
+  of it, along its middle and along both sides of the body; the same at walk time for a door that shuts across a walk. A door
   shut across a doorway has no such way, so it still ends the route short
   of it with `door`, as before. `move_door` carries `around`, how many were
   walked round. Wire protocol unchanged.

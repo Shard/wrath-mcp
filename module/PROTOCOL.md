@@ -2161,9 +2161,11 @@ at the top of this document.
   corners and then the other's, each leg planned over the mesh (a corner the
   mesh does not hold within 0.5y, or a leg with a ledge, is no way), no more
   than the box's width and depth and 5y longer than the segment it replaces,
-  and taken only when the same door test passes the whole of it. A door shut
-  across a doorway has no such way (the leg past its side meets the wall),
-  so it still ends the route; so does a door met again after its way round,
+  and taken only when the same door test passes the whole of it, along its
+  middle and along both sides of the body (the body's radius out). A door
+  shut across a doorway has no such way (the mesh, which has no door, plans
+  the leg from one of its sides to the other back through the doorway, and
+  the door test refuses it), so it still ends the route; so does a door met again after its way round,
   one on a straight swim line, and a fifth on one route. The first shut
   door across the route that is not walked round answers `path_incomplete` with `reachedPos` 1y short
   of its face along the route (or the start of the segment it stands across,

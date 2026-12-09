@@ -115,6 +115,38 @@ static auto DoorTest(World const& w)
     };
 }
 
+// One leg over a mesh with a doorway in its wall and no door in it (the mesh
+// is built without game objects): the straight line, or, when a wall stands
+// across that, the way through the doorway's gap, `gap` its middle.
+static auto ThroughGap(World const& w, WbVec gap)
+{
+    return [&w, gap](WbVec const& p, WbVec const& q, std::vector<WbVec>& piece) {
+        auto open = [&](WbVec const& u, WbVec const& v) {
+            for (Wall const& wall : w.walls)
+                if (SegmentsCross(u, v, wall))
+                    return false;
+            return true;
+        };
+        if (open(p, q))
+            piece = { p, q };
+        else if (open(p, gap) && open(gap, q))
+            piece = { p, gap, q };
+        else
+            return false;
+        return true;
+    };
+}
+
+// The door test as the module runs it on a way round: along the middle and
+// along both sides of a body of `radius` (Door::Offset).
+static auto DoorTestWide(World const& w, float radius)
+{
+    return [&w, radius](std::vector<WbVec> const& route) {
+        auto test = DoorTest(w);
+        return test(route) && test(Door::Offset(route, radius)) && test(Door::Offset(route, -radius));
+    };
+}
+
 // A player's bounding radius and the clearance past it.
 static constexpr float PAD = 0.4f + Door::AROUND_CLEARANCE;
 // A raid boss's ice block: about 3y across, standing on open floor.
@@ -144,6 +176,8 @@ static void IceBlockInTheOpen()
     Check(ok && Near(out.front().x, a.x) && Near(out.front().y, a.y) && Near(out.back().x, b.x) && Near(out.back().y, b.y),
         "the way around starts where the segment did and ends at its end");
     Check(ok && DoorTest(w)(out), "the way around passes the door test whole");
+    std::vector<WbVec> wide;
+    Check(Door::Around(BLOCK, a, b, PAD, Straight(w), DoorTestWide(w, 0.4f), wide), "and along the body's sides");
     Check(ok && OutsideOf(out, BLOCK), "no point of it is inside the block");
     Check(ok && out.size() == 4, "round one side: the two corners on it between the ends");
     Check(ok && Door::Length(out) < 14.0f, "and no further than that side's walk");
@@ -177,6 +211,66 @@ static void DoorInADoorway()
     std::vector<WbVec> out;
     Check(!Door::Around(slab, a, b, PAD, Straight(w), DoorTest(w), out), "a door shut across a doorway has no way around it");
     Check(out.empty(), "and nothing is handed back");
+}
+
+// The same door as the module meets it: the mesh has no door, so the leg from
+// one side of it to the other is planned back through the doorway, and it is
+// the door test that refuses it. That is what keeps a real door shut.
+static void DoorInADoorwayOverTheMesh()
+{
+    World w;
+    Door::Box const slab{ -0.25f, -1.3f, 0.25f, 1.3f };
+    w.shut = { slab };
+    w.walls = { { 0.0f, -30.0f, 0.0f, -1.0f }, { 0.0f, 1.0f, 0.0f, 30.0f } };
+    WbVec const a{ -5.0f, 0.0f, 0.0f }, b{ 5.0f, 0.0f, 0.0f };
+    int planned = 0, refused = 0;
+    auto leg = ThroughGap(w, { 0.0f, 0.0f, 0.0f });
+    auto counted = [&](WbVec const& p, WbVec const& q, std::vector<WbVec>& piece) {
+        bool const ok = leg(p, q, piece);
+        planned += ok ? 1 : 0;
+        return ok;
+    };
+    auto test = DoorTest(w);
+    auto judged = [&](std::vector<WbVec> const& route) {
+        bool const ok = test(route);
+        refused += ok ? 0 : 1;
+        return ok;
+    };
+    std::vector<WbVec> out;
+    Check(!Door::Around(slab, a, b, PAD, counted, judged, out), "a doorway's door planned round over the mesh has no way around it");
+    Check(planned >= 6 && refused == 2, "every leg is planned (back through the doorway), and the door test refuses both ways");
+}
+
+// A door narrower than its doorway, a gap of 0.3y between its edge and the
+// wall: the middle line of a way round can thread the gap, the body cannot.
+// Tested along the body's sides too, the way is refused.
+static void GapNarrowerThanTheBody()
+{
+    World w;
+    Door::Box const slab{ -0.25f, -1.6f, 0.25f, 1.2f };
+    w.shut = { slab };
+    w.walls = { { 0.0f, -30.0f, 0.0f, -1.5f }, { 0.0f, 1.5f, 0.0f, 30.0f } };
+    WbVec const a{ -5.0f, 0.0f, 0.0f }, b{ 5.0f, 0.0f, 0.0f };
+    auto leg = ThroughGap(w, { 0.0f, 1.35f, 0.0f });
+    std::vector<WbVec> out;
+    Check(Door::Around(slab, a, b, PAD, leg, DoorTest(w), out), "the middle line alone threads the gap beside the door");
+    out.clear();
+    Check(!Door::Around(slab, a, b, PAD, leg, DoorTestWide(w, 0.4f), out), "along the body's sides it does not: no way round");
+}
+
+// The body's sides: each segment moved sideways by its own normal.
+static void Offsets()
+{
+    std::vector<WbVec> const route{ { 0.0f, 0.0f, 1.0f }, { 4.0f, 0.0f, 1.0f }, { 4.0f, 3.0f, 2.0f } };
+    std::vector<WbVec> const left = Door::Offset(route, 0.5f);
+    Check(left.size() == 4, "two points a segment");
+    Check(left.size() == 4 && Near(left[0].x, 0.0f) && Near(left[0].y, 0.5f) && Near(left[1].x, 4.0f) && Near(left[1].y, 0.5f),
+        "east: the left side is north");
+    Check(left.size() == 4 && Near(left[2].x, 3.5f) && Near(left[2].y, 0.0f) && Near(left[3].x, 3.5f) && Near(left[3].y, 3.0f) && Near(left[3].z, 2.0f),
+        "north: the left side is west, at the route's heights");
+    std::vector<WbVec> const right = Door::Offset(route, -0.5f);
+    Check(right.size() == 4 && Near(right[0].y, -0.5f) && Near(right[2].x, 4.5f), "a negative offset is the right side");
+    Check(Door::Offset({ { 1.0f, 1.0f, 0.0f }, { 1.0f, 1.0f, 3.0f } }, 0.5f).empty(), "a segment of no length across the ground is left out");
 }
 
 // A doorway door with another opening in the same wall further along: still
@@ -274,6 +368,9 @@ int main()
     IceBlockInTheOpen();
     ShorterSideFirst();
     DoorInADoorway();
+    DoorInADoorwayOverTheMesh();
+    GapNarrowerThanTheBody();
+    Offsets();
     DoorwayWithAnotherOpeningFarAlong();
     SecondDoorOnTheWay();
     LongWayRefused();
