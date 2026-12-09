@@ -14,7 +14,10 @@
  * route points are crossed at the surface and where the walker holds the body
  * over them, which legs a move through water takes, which leg's refusal it
  * answers with and how far a straight swim line is clear, checked by
- * `module/test/swim.cpp`.
+ * `module/test/swim.cpp`. And `module/src/WbDoor.h` picks the way round a
+ * shut door-type object standing in the open (a boss's ice block), never one
+ * the door test refuses, checked by
+ * `module/test/door.cpp`.
  *
  * The module proper builds only inside an AzerothCore tree, so this is one of
  * the few pieces of it a checkout compiles (module-bounds.test.ts has the
@@ -55,3 +58,5 @@ test.skipIf(compiler === null)("a world stall delays a walk and never ends it: t
 test.skipIf(compiler === null)("a transport's range is measured to its car's model bounds: a lift anchored 250y from its deck is in range beside the deck", () => buildAndRun("car"), 60_000);
 
 test.skipIf(compiler === null)("a swim through open water: the core's swim test, the surface hold, the points crossed at the surface, the legs a move takes and the refusal it answers with, a line clear to the last sample in the water", () => buildAndRun("swim"), 60_000);
+
+test.skipIf(compiler === null)("a shut door-type object on open floor is walked round, a door shut across a doorway is not: the way back through the doorway fails the door test, along the body's sides too, and no way runs through another shut door", () => buildAndRun("door"), 60_000);

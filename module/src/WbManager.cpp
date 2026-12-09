@@ -9,6 +9,7 @@
 #include "WbManager.h"
 #include "WbBounds.h"
 #include "WbCar.h"
+#include "WbDoor.h"
 #include "WbJson.h"
 #include "WbNav.h"
 #include "WbRoute.h"
@@ -2054,7 +2055,9 @@ namespace WrathBench
     // (GameObject::EnableCollision); intersectRay sees only a model whose
     // collision is on, in the mover's phase, of a spawned door. A door with
     // no model loaded has no geometry to test and is not seen, as the core's
-    // line of sight does not see it.
+    // line of sight does not see it. A door-type object a route can be taken
+    // round (an ice block on open floor) is walked round, not refused
+    // (FirstDoorAcross, WayAroundDoor); the test itself is unchanged.
     static constexpr float DOOR_BODY_FRACTION = 0.5f; // the line is tested at mid-body (the collision height's half) over the route
     static constexpr float DOOR_STANDOFF = 1.0f;      // a walk stops this far short of the door's face along the route
     static constexpr float DOOR_INSIDE_PROBE = 2.5f;  // a start this close to a hit is tested for being inside the model (thicker than any door slab)
@@ -2112,7 +2115,10 @@ namespace WrathBench
     // within DOOR_INSIDE_PROBE of the start with the same model also behind
     // the start is a body leaving, and is not stopped. A body against the
     // door's outer face has nothing of it behind, and is.
-    static bool DoorStops(GameObject const* door, WbVec const& a, WbVec const& b, float lift, uint32 phase, float* along)
+    // `leaving` false drops that exemption: a way round's side lines
+    // (WayAroundDoor) are stopped by a model they start inside.
+    static bool DoorStops(GameObject const* door, WbVec const& a, WbVec const& b, float lift, uint32 phase, float* along,
+        bool leaving = true)
     {
         GameObjectModel const* model = door->m_model;
         if (!model || !model->isEnabled())
@@ -2124,7 +2130,7 @@ namespace WrathBench
         float dist = len;
         if (!model->intersectRay(G3D::Ray(from, dir), dist, false, phase, VMAP::ModelIgnoreFlags::Nothing))
             return false;
-        if (dist <= DOOR_INSIDE_PROBE)
+        if (leaving && dist <= DOOR_INSIDE_PROBE)
         {
             float back = DOOR_INSIDE_PROBE;
             if (model->intersectRay(G3D::Ray(from, -dir), back, false, phase, VMAP::ModelIgnoreFlags::Nothing))
@@ -2156,6 +2162,7 @@ namespace WrathBench
         size_t seg{0};
         float along{0};
         DoorStopRec door;
+        GameObject const* go{nullptr}; // the door itself, for the way around it (FirstDoorAcross)
     };
 
     // The door a `path_incomplete` names (`door`): its guid, entry and
@@ -2166,13 +2173,17 @@ namespace WrathBench
         d.guid = door->GetGUID().GetRawValue();
         d.entry = door->GetEntry();
         d.x = door->GetPositionX(); d.y = door->GetPositionY(); d.z = door->GetPositionZ();
+        d.createdBy = door->GetOwnerGUID().GetRawValue();
         return d;
     }
 
     static std::string DoorJson(DoorStopRec const& d)
     {
-        return Json::Writer().AddGuid("guid", d.guid).Add("entry", d.entry)
-            .Add("x", (double)d.x).Add("y", (double)d.y).Add("z", (double)d.z).Str();
+        Json::Writer w;
+        w.AddGuid("guid", d.guid).Add("entry", d.entry).Add("x", (double)d.x).Add("y", (double)d.y).Add("z", (double)d.z);
+        if (d.createdBy)
+            w.AddGuid("createdByGuid", d.createdBy);
+        return w.Str();
     }
 
     // A ghost passes doors (operator decision, 2026-12-03): a released
@@ -2184,7 +2195,8 @@ namespace WrathBench
     {
         return player && mover == player && !player->IsAlive() && player->HasPlayerFlag(PLAYER_FLAGS_GHOST);
     }
-    static bool FirstShutDoor(Unit* mover, std::vector<WbVec> const& pts, DoorHit& hit, uint32* scanned, uint32* doorsNear)
+    static bool FirstShutDoor(Unit* mover, std::vector<WbVec> const& pts, DoorHit& hit, uint32* scanned, uint32* doorsNear,
+        bool leaving = true)
     {
         *scanned = 0;
         *doorsNear = 0;
@@ -2212,7 +2224,7 @@ namespace WrathBench
             for (GameObject const* d : doors)
             {
                 float along = 0.0f;
-                if (DoorStops(d, pts[i], pts[i + 1], lift, phase, &along) && along < best)
+                if (DoorStops(d, pts[i], pts[i + 1], lift, phase, &along, leaving) && along < best)
                 {
                     best = along;
                     stop = d;
@@ -2226,6 +2238,7 @@ namespace WrathBench
             hit.seg = i;
             hit.along = best;
             hit.door = DoorRecOf(stop);
+            hit.go = stop;
             return true;
         }
         return false;
@@ -3224,6 +3237,136 @@ namespace WrathBench
         if (lowered)
             *lowered = n;
         return true;
+    }
+
+    // ------------------------------------------- the way around a door
+    // Not every object the core types a door stands in a doorway (WbDoor.h):
+    // a boss's ice block, summoned for the raid to hide behind, is type 0 and
+    // held shut, standing on open floor, and a client's character walks
+    // round it. A route the door test stops is first tried round the object's
+    // model bounds (Door::Around), each leg planned over the mesh (PlanLeg),
+    // and the way is taken only when Door::Accepts does: no segment through
+    // the door's own bounds, and the unchanged door test (FirstShutDoor)
+    // passed along the middle and both of the body's sides. No way taken runs
+    // through a shut door, and a door shut across a doorway, which has none,
+    // still ends the route short of it. The work is bounded: at most
+    // Door::AROUND_MAX + 1 searches a route, each at most two sides of four
+    // legs (a side given up once its walk is too long), each leg one
+    // findPath on the core's 1024-node query.
+    // A leg's end may be settled this far across the ground onto the mesh:
+    // a corner of the way round that lies off it (in a wall, past an edge)
+    // is no corner to walk to.
+    static constexpr float DOOR_AROUND_SNAP = 0.5f;
+
+    // One leg of the way round, `p` to `q`, over the mesh as the core builds
+    // a route (PlanAround), into `out` (p first): false when either end is
+    // off the mesh (`q` more than DOOR_AROUND_SNAP from it), the corridor does
+    // not reach `q`, or a step of it is a ledge (the way round never takes
+    // one, forced or not). Planned with the core's own query, whose 1024
+    // nodes a leg round one object never needs more than (the module's long
+    // planner is for corridors). Settled onto the water's surface where the
+    // route crosses water deep enough to swim, as SettleRoute settles any
+    // route.
+    static bool PlanLeg(Unit* mover, WbVec const& p, WbVec const& q, std::vector<WbVec>& out)
+    {
+        auto& mmap = mover->GetMap()->GetMapCollisionData().GetMMapData();
+        dtNavMesh const* navMesh = mmap.GetNavMesh();
+        dtNavMeshQuery const* query = mmap.GetNavMeshQuery();
+        if (!navMesh || !query)
+            return false;
+        ExcludePolysFilter const base;
+        float start[3] = { p.y, p.z, p.x };
+        float distStart = 0.0f;
+        dtPolyRef const startRef = CorePolyAt(query, base, start, &distStart);
+        if (!startRef || distStart > REPLAN_FAR_FROM_POLY)
+            return false;
+        float const want[3] = { q.y, q.z, q.x };
+        float const extents[3] = { 3.0f, 5.0f, 3.0f };
+        float end[3] = { 0.0f, 0.0f, 0.0f };
+        dtPolyRef endRef = 0;
+        if (dtStatusFailed(query->findNearestPoly(want, extents, &base, &endRef, end)) || !endRef)
+            return false;
+        float const ex = end[2] - q.x, ey = end[0] - q.y;
+        if (ex * ex + ey * ey > DOOR_AROUND_SNAP * DOOR_AROUND_SNAP)
+            return false;
+        char const* why = "";
+        if (!PlanAround(mover, navMesh, query, base, startRef, endRef, start, end, out, &why) || out.empty())
+            return false;
+        WbVec const& last = out.back();
+        float const lx = last.x - end[2], ly = last.y - end[0];
+        if (lx * lx + ly * ly > DOOR_AROUND_SNAP * DOOR_AROUND_SNAP)
+            return false;
+        out.front() = p;
+        if (out.size() < 2)
+            out.push_back({ end[2], end[0], end[1] });
+        OntoWater(mover, out);
+        for (size_t i = 0; i + 1 < out.size(); ++i)
+            if (IsDropSegment(out[i], out[i + 1], nullptr))
+                return false;
+        return true;
+    }
+
+    // Never out of time: a move's own planning, bounded by Door::AROUND_MAX.
+    static bool NeverSpent() { return false; }
+
+    // The way from a to b round `door`'s model bounds, grown by the body's
+    // radius and Door::AROUND_CLEARANCE, into `out` (a first, b last), that
+    // Door::Accepts takes: no segment through the door's own bounds at
+    // mid-body, and the door test (FirstShutDoor, every door near) passed
+    // along the middle and along both of the body's sides, the sides with no
+    // exemption for a body leaving a model. False when there is none, or
+    // when `spent()` says the caller's time is up (checked before each leg).
+    template <class Spent>
+    static bool WayAroundDoor(Unit* mover, GameObject const* door, WbVec const& a, WbVec const& b, std::vector<WbVec>& out,
+        Spent const& spent)
+    {
+        if (!door || !door->m_model)
+            return false;
+        G3D::AABox const& bounds = door->m_model->GetBounds();
+        Door::Box const box{ bounds.low().x, bounds.low().y, bounds.high().x, bounds.high().y, bounds.low().z, bounds.high().z };
+        float const radius = mover->GetBoundaryRadius();
+        float const pad = radius + Door::AROUND_CLEARANCE;
+        float const lift = mover->GetCollisionHeight() * DOOR_BODY_FRACTION;
+        return Door::Around(box, a, b, pad,
+            [&](WbVec const& p, WbVec const& q, std::vector<WbVec>& piece) { return !spent() && PlanLeg(mover, p, q, piece); },
+            [&](std::vector<WbVec> const& way) {
+                return Door::Accepts(way, box, lift, radius, [&](std::vector<WbVec> const& line, bool leaving) {
+                    DoorHit h;
+                    uint32 scanned = 0, near = 0;
+                    return !FirstShutDoor(mover, line, h, &scanned, &near, leaving);
+                });
+            },
+            out);
+    }
+
+    // The first shut door on a ground route that the route cannot be taken
+    // round (Door::RouteAround over FirstShutDoor and WayAroundDoor), into
+    // `hit`; false when none stands across it. Each way round is spliced
+    // into `pts` (and `swimSegs`). `around` counts the ways spliced;
+    // `scanned` and `doorsNear` are the searches' totals, for the audit.
+    // `spent()` cuts the search short (the swim crossing's budget): the door
+    // then stops the route.
+    template <class Spent>
+    static bool FirstDoorAcross(Unit* mover, std::vector<WbVec>& pts, std::vector<uint8_t>& swimSegs, DoorHit& hit,
+        uint32* scanned, uint32* doorsNear, uint32* around, Spent const& spent)
+    {
+        *scanned = 0;
+        *doorsNear = 0;
+        Door::Stop stop;
+        return Door::RouteAround(pts, swimSegs, stop, around,
+            [&](std::vector<WbVec> const& route, Door::Stop& st) {
+                uint32 sc = 0, near = 0;
+                bool const shut = FirstShutDoor(mover, route, hit, &sc, &near);
+                *scanned += sc;
+                *doorsNear = std::max(*doorsNear, near);
+                st.seg = hit.seg;
+                st.id = hit.door.guid;
+                return shut;
+            },
+            [&](Door::Stop const&, WbVec const& a, WbVec const& b, std::vector<WbVec>& way) {
+                return WayAroundDoor(mover, hit.go, a, b, way, spent);
+            },
+            spent);
     }
 
     // The polygon a move from where the character stands paths from: the one
@@ -4705,7 +4848,8 @@ namespace WrathBench
     // across it (Swim::Cross, as SwimAcross judges it), the mesh's route from
     // where the body is to the near side, the mesh's route from the far
     // side's hold to the point, and the joined route (Swim::Join) clear of
-    // shut doors (FirstShutDoor; not for a ghost, which passes them). The
+    // shut doors it cannot be taken round (FirstDoorAcross; not for a ghost,
+    // which passes them). The
     // first that passes every stage is the move. A leg the mesh refuses only
     // for a ledge to fall from (`drop`, which force takes), or a joined route
     // a shut door alone stands across, is an offer: when no crossing is
@@ -4905,8 +5049,8 @@ namespace WrathBench
                     if (!doors)
                         return nullptr;
                     DoorHit hit;
-                    uint32 scanned = 0, near = 0;
-                    if (!FirstShutDoor(mover, route.points, hit, &scanned, &near))
+                    uint32 scanned = 0, near = 0, around = 0;
+                    if (!FirstDoorAcross(mover, route.points, route.swimSegs, hit, &scanned, &near, &around, spent))
                         return nullptr;
                     if (!hasOffer)
                     {
@@ -5039,6 +5183,7 @@ namespace WrathBench
         m.door = DoorStopRec{};
         m.doorSeg = SIZE_MAX;
         m.doors.clear();
+        m.doorsAround.clear();
         EmitEvent(s, "WB_MOVE_RESULT", 0xFF01, w.Str());
     }
 
@@ -5423,19 +5568,22 @@ namespace WrathBench
                         a.Add("fromStart", true).Add("firstReason", ed.firstReason);
                     Audit(*s, "action", a.Str());
                 }
-                // A shut door across the route the walk would take (FirstShutDoor):
-                // refused as a route the mesh does not have is, path_incomplete
-                // with how far the walk gets, DOOR_STANDOFF short of the door's
-                // face, and nothing moved. Judged on the route as settled, so a
-                // forced route (a ledge walked) is judged too: `force` is for
-                // ledges, and no client walks through a door. Audited as
-                // move_door with what the search cost.
+                // A shut door across the route the walk would take that the
+                // route cannot be taken round (FirstDoorAcross): refused as a
+                // route the mesh does not have is, path_incomplete with how
+                // far the walk gets, DOOR_STANDOFF short of the door's face,
+                // and nothing moved. A door-type object the route can be taken
+                // round (an ice block on open floor) is walked round instead.
+                // Judged on the route as settled, so a forced route (a ledge
+                // walked) is judged too: `force` is for ledges, and no client
+                // walks through a door. Audited as move_door with what the
+                // search cost and how many ways round were taken.
                 if (!r.status && !GhostPassesDoors(mover, player))
                 {
                     auto const t0 = std::chrono::steady_clock::now();
                     DoorHit hit;
-                    uint32 scanned = 0, doorsNear = 0;
-                    bool const shut = FirstShutDoor(mover, r.points, hit, &scanned, &doorsNear);
+                    uint32 scanned = 0, doorsNear = 0, around = 0;
+                    bool const shut = FirstDoorAcross(mover, r.points, r.swimSegs, hit, &scanned, &doorsNear, &around, NeverSpent);
                     int64_t const costUs = std::chrono::duration_cast<std::chrono::microseconds>(
                         std::chrono::steady_clock::now() - t0).count();
                     if (shut)
@@ -5457,6 +5605,8 @@ namespace WrathBench
                         Json::Writer a;
                         a.Add("op", "move_door").Add("moveId", moveId).Add("shut", shut)
                             .Add("scanned", scanned).Add("doors", doorsNear).Add("costUs", costUs);
+                        if (around)
+                            a.Add("around", around);
                         if (shut)
                             a.AddGuid("door", hit.door.guid).Add("entry", hit.door.entry).Add("seg", (uint64_t)hit.seg)
                                 .Add("along", (double)hit.along)
@@ -5530,6 +5680,7 @@ namespace WrathBench
         m.doors.clear();
         m.doorStop = false;
         m.door = DoorStopRec{};
+        m.doorsAround.clear();
         m.force = force;
         m.inFall = false;
         m.fallStartMs = 0;
@@ -7919,7 +8070,9 @@ namespace WrathBench
             // entering a segment the doors whose model bounds its body line
             // crosses are gathered, open or shut (usually none, and then
             // nothing more is done); every tick on it they are tested from
-            // where the body is to the segment's end. A shut one ends the
+            // where the body is to the segment's end. A shut one the walk can
+            // be taken round from where the body is (WayAroundDoor) is walked
+            // round; any other ends the
             // route DOOR_STANDOFF short of its face: the walker runs to there,
             // stops as at any route's end, and the verdict is path_incomplete
             // with that point. A door that shuts within a tick of the body
@@ -7967,6 +8120,35 @@ namespace WrathBench
                         {
                             best = along;
                             shut = d;
+                        }
+                    }
+                    // A door-type object the walk can be taken round from
+                    // here (WayAroundDoor, the planning test's way round) is
+                    // walked round (Door::SpliceWalk): the segment ends here,
+                    // and the way round and then b follow. The walker is at
+                    // the end of the shortened segment, so it goes on round
+                    // on this tick. Each door once a walk, Door::AROUND_MAX a
+                    // walk (Door::MayTry), as at planning; not on a straight
+                    // swim line. The walk's length and time grow by the way
+                    // round's.
+                    std::vector<WbVec> way;
+                    if (shut && !swimLine && Door::MayTry(m.doorsAround, shut->GetGUID().GetRawValue()))
+                    {
+                        WbVec const end = b;
+                        if (WayAroundDoor(mover, shut, here, end, way, NeverSpent))
+                        {
+                            std::vector<WbVec> const rest{ here, end };
+                            m.pathLength += Door::Length(way) - Door::Length(rest);
+                            uint64_t const wayMs = WalkEtaMs(mover, way, false).ms, restMs = WalkEtaMs(mover, rest, false).ms;
+                            if (m.etaMs > 0 && wayMs > restMs)
+                                m.etaMs += wayMs - restMs;
+                            Door::SpliceWalk(m.points, m.swimSegs, m.seg, way);
+                            m.doors.clear();
+                            Audit(s, "action", Json::Writer().Add("op", "move_door").Add("moveId", m.moveId).Add("shut", false)
+                                .Add("walking", true).Add("around", (uint64_t)1).AddGuid("door", shut->GetGUID().GetRawValue())
+                                .Add("entry", shut->GetEntry()).Add("seg", (uint64_t)m.seg).Add("along", (double)best)
+                                .Add("pointCount", (uint64_t)way.size()).Str());
+                            continue;
                         }
                     }
                     if (shut)

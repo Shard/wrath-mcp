@@ -956,7 +956,17 @@ export const moveResultDataSchema = z.looseObject({
    * the route: that door (its guid, entry and position), and `reachedPos` is
    * where the walk stops short of it. Absent from a module that predates it.
    */
-  door: z.looseObject({ guid: guidSchema, entry: z.number(), x: z.number(), y: z.number(), z: z.number() }).optional(),
+  door: z
+    .looseObject({
+      guid: guidSchema,
+      entry: z.number(),
+      x: z.number(),
+      y: z.number(),
+      z: z.number(),
+      /** Who summoned it (`OBJECT_FIELD_CREATED_BY`, as every client in range is sent it), only when someone did: absent for a door of the map. */
+      createdByGuid: guidSchema.optional(),
+    })
+    .optional(),
   /** `drop` only: the signed vertical step the route would have taken past `reachedPos`. */
   dz: z.number().optional(),
   /** `drop` only: the requested point, echoed. */

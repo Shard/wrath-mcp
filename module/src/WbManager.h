@@ -142,6 +142,7 @@ namespace WrathBench
         uint64_t guid{0};
         uint32 entry{0};
         float x{0}, y{0}, z{0};     // the door's own position
+        uint64_t createdBy{0};      // OBJECT_FIELD_CREATED_BY, as every client in range is sent it: who summoned it, 0 for a door of the map
     };
 
     // Per-session synthesized-movement state. Touched only on the
@@ -185,6 +186,7 @@ namespace WrathBench
         std::vector<uint64_t> doors; // ... the doors whose model bounds its body line crosses, open or shut, by guid
         bool doorStop{false};       // a door shut across the walk: the route ends short of it and the verdict is `path_incomplete`
         DoorStopRec door;           // ... that door
+        std::vector<uint64_t> doorsAround; // the door-type objects this walk has tried to go round as it went (TickMover), by guid
     };
 
     // Per-token headless session. See docs/METHODOLOGY.md ("Client fidelity")

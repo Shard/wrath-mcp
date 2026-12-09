@@ -73,6 +73,17 @@ describe("the door hint", () => {
     expect(h.length).toBeLessThanOrEqual(320);
   });
 
+  test("a summoned door-type object is not offered as a door to open; a door of the map still is", () => {
+    const summoned = { ...door, createdByGuid: "17370386827624511" };
+    const SUMMONED =
+      "a closed door, Sluice Gate (entry 40123), at (-101.4, -207.4, z 14.4) stands across the route to (-99.7, -220.0); " +
+      "the walk stops short of it at reachedPos (-100.1, -205.4, z 14.7).";
+    expect(doorHint(target, { moveId: 1, status: "path_incomplete", pos, reachedPos, door: summoned } as never, "Sluice Gate", "Open it with x.")).toBe(SUMMONED);
+    expect(MOVE_HINTS.path_incomplete!(target, { moveId: 1, status: "path_incomplete", pos, reachedPos, door: summoned } as never)).not.toContain("interact");
+    expect(doorHint(target, { moveId: 1, status: "path_incomplete", pos, reachedPos, door } as never, "Sluice Gate")).toBe(NAMED);
+    expect(moveResultDataSchema.parse({ moveId: 3, status: "path_incomplete", pos, reachedPos, door: summoned }).door).toEqual(summoned);
+  });
+
   test("a merged tally line never puts the unstuck() pointer back onto a door's hint", () => {
     const mesh = `the walkable mesh has no continuous route to (1.0, 2.0). Route around (a road, a ramp, a door) or approach from another side. ${UNSTUCK}`;
     expect(mergeHintText(mesh, NAMED)).toBe(NAMED);

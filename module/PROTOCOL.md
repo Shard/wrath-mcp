@@ -2024,7 +2024,7 @@ session's own identity). Their `opcodeId`s are outside the real opcode range.
 | opcode | id | `data` fields |
 |---|---|---|
 | `WB_MOVE_PROGRESS` | 0xFF02 | `{ "moveId": <number>, "pos": { "x","y","z","o" }, "pathLength": <f>, "etaMs": <u64>, "mover": <guid-string>?, "flight": true? }` — at most 1/s while moving; `mover` only on a walk of another unit (a vehicle, a possessed unit: "Vehicles and possession"), whose position `pos` then is, and `flight` only when the leg is flown (that unit's, or the character's own: move_to, "Flying"); `pathLength` is the length in yards of the route the move walks (the resolved polyline, 3D), and `etaMs` how long the module's walker takes over it at the speeds it read at dispatch (move_to, "Walk time"), both the same on every event of the move; `etaMs` is absent when no speed could be read |
-| `WB_MOVE_RESULT` | 0xFF01 | `{ "moveId": <number>, "status": <str>, "pos": { "x","y","z","o" }, "meshZ": <f?>, "reachedPos": { "x","y","z" }? }` — `meshZ` only on `arrived` when the mesh z differed from the request; `reachedPos` on `path_incomplete` and `drop`; `"pathLength": <f>` and `"etaMs": <u64>` on the verdict of any move that was dispatched and walked (a refusal at planning has neither), the route's length in yards and its walk time as on `WB_MOVE_PROGRESS`; `"dz": <f>, "target": { "x","y","z" }` only on `drop` and on a `path_incomplete` refused for a climb (positive `dz`), plus `"safeFall": <u32>` when the character's own fall-height reduction (`SPELL_AURA_SAFE_FALL`, the client's buff frame) is non-zero, and `"surfaceZ": <f>` only when the step's foot lies under the ground surface at its x,y (the step is then refused forced or not); `"nearest": { "x","y","z" } | null` only on `target_off_mesh` (the walkable mesh point nearest the request within 20y, or `null` when none is); `"door": { "guid": <guid-string>, "entry": <u32>, "x","y","z" }` only on a `path_incomplete` at a door the server holds shut, that door and its position (`path_incomplete` below); `"onTransport": { "guid": <guid-string>, "entry": <u32> }` when the character ended the move aboard a transport; `"mover": <guid-string>` on any verdict of a walk of another unit (and on `controlling`, the unit the core holds), with `pos` that unit's, and `"flight": true` when the leg was flown, that unit's or the character's own ("Vehicles and possession"; move_to, "Flying"); `"swimming": <bool>` on every verdict of the character's own move (never beside `mover`; not on `transferred` or `teleported`), whether the character swims: the swim flag its own movement packets carry, as the server records the last one sent (`Player::IsInWater`), or as the walk left it on a walk's verdict; `"swim": true` only on a `path_incomplete` refused at planning because a straight swim line through open water is clear only as far as `reachedPos` (move_to, "Under the surface"), or a flown line is clear only that far and its last clear point is in the water, where the flight swims (move_to, "Flying") |
+| `WB_MOVE_RESULT` | 0xFF01 | `{ "moveId": <number>, "status": <str>, "pos": { "x","y","z","o" }, "meshZ": <f?>, "reachedPos": { "x","y","z" }? }` — `meshZ` only on `arrived` when the mesh z differed from the request; `reachedPos` on `path_incomplete` and `drop`; `"pathLength": <f>` and `"etaMs": <u64>` on the verdict of any move that was dispatched and walked (a refusal at planning has neither), the route's length in yards and its walk time as on `WB_MOVE_PROGRESS`; `"dz": <f>, "target": { "x","y","z" }` only on `drop` and on a `path_incomplete` refused for a climb (positive `dz`), plus `"safeFall": <u32>` when the character's own fall-height reduction (`SPELL_AURA_SAFE_FALL`, the client's buff frame) is non-zero, and `"surfaceZ": <f>` only when the step's foot lies under the ground surface at its x,y (the step is then refused forced or not); `"nearest": { "x","y","z" } | null` only on `target_off_mesh` (the walkable mesh point nearest the request within 20y, or `null` when none is); `"door": { "guid": <guid-string>, "entry": <u32>, "x","y","z", "createdByGuid": <guid-string>? }` only on a `path_incomplete` at a door the server holds shut, that door and its position (`path_incomplete` below), with `createdByGuid` the object's `OBJECT_FIELD_CREATED_BY` as every client in range is sent it, present only when set: who summoned it (a boss's ice block names the boss), absent for a door of the map; `"onTransport": { "guid": <guid-string>, "entry": <u32> }` when the character ended the move aboard a transport; `"mover": <guid-string>` on any verdict of a walk of another unit (and on `controlling`, the unit the core holds), with `pos` that unit's, and `"flight": true` when the leg was flown, that unit's or the character's own ("Vehicles and possession"; move_to, "Flying"); `"swimming": <bool>` on every verdict of the character's own move (never beside `mover`; not on `transferred` or `teleported`), whether the character swims: the swim flag its own movement packets carry, as the server records the last one sent (`Player::IsInWater`), or as the walk left it on a walk's verdict; `"swim": true` only on a `path_incomplete` refused at planning because a straight swim line through open water is clear only as far as `reachedPos` (move_to, "Under the surface"), or a flown line is clear only that far and its last clear point is in the water, where the flight swims (move_to, "Flying") |
 | `WB_RIDE_PROGRESS` | 0xFF05 | `{ "transportGuid": <guid-string>, "transportEntry": <u32>, "pos": { "x","y","z","o" } }` — at most 1/s while the character rides a transport and is not walking; the server-side position the transport carried it to |
 | `WB_TRANSPORT_PROGRESS` | 0xFF06 | `{ "guid": <guid-string>, "entry": <u32>, "pos": { "x","y","z","o" }, "progressMs": <u32>, "periodMs": <u32?>, "docked": <bool?>, "inRange": <bool?> }` — at most 1/s per session, one per transport on the character's map whose create block the session has received and that is within the map's visibility range of the character in 2D, measured to the box the core keeps around the car's model (`GameObjectModel::GetBounds`: axis-aligned around the model turned by its facing, so larger than the model on a car turned off the axes; the box boarding tests) where its model is loaded and to its position otherwise (`Map::GetVisibilityRange()`, the core's `Visibility.Distance.*` for the map — 100y on continents and 170y in instances by default — the distance the core sends every other object at; transports alone are sent map-wide) or is carrying it; a transport that leaves the range gets one last report with `"inRange": false` and no `docked` (its position as it left), then none until it is back: the car's current position on its `TransportAnimation.dbc` path (what a client animates locally from `pathProgress`), the clock and period, and `docked` when the keyframe segment the clock is on has no displacement (the car is dwelling at a platform; absent for transports without an animation path) |
 | `WB_AREATRIGGER` | 0xFF04 | `{ "triggerId": <u32>, "moveId": <number>, "pos": { "x","y","z","o" } }` — the character entered an `AreaTrigger.dbc` volume and `CMSG_AREATRIGGER` was sent for it (see below); `moveId` is the `move_to` that crossed into it, 0 when no move did (a taxi landing, a transport carrying the character, a teleport's arrival) |
@@ -2153,11 +2153,32 @@ at the top of this document.
   (`GameObjectModel::intersectRay`), which sees a door only while its
   collision is on: shut (`GO_STATE_READY`), spawned, in the mover's phase,
   and not switched off by a `disables` entry. A door with no collision model
-  is not seen, as the core's line of sight does not see it. The first shut
-  door across the route answers `path_incomplete` with `reachedPos` 1y short
+  is not seen, as the core's line of sight does not see it. Not every object
+  the core types a door stands in a doorway: a boss's ice block, summoned for
+  a raid to hide behind, is one too, held shut on open floor, and a client
+  walks round it. So a route a shut door stops is first tried round the
+  door's model bounds, grown by the body's radius and 0.5y: along the
+  segment to where it meets the grown box, round one side's corners (then
+  the other's) to where it leaves it, and on along the segment. Each leg is
+  planned over the mesh with the core's own query (a corner the mesh does
+  not hold within 0.5y, or a leg with a ledge, is no way); a side is given
+  up as soon as its walk passes the segment's length plus the box's width
+  and depth and 5y. A way is taken only when no segment of it runs through
+  the door's own bounds at mid-body (but the first while a body inside them
+  walks out), and the same door test passes it along its middle and along
+  both sides of the body (the body's radius out; the sides with no
+  exemption for a body leaving a model it is inside). A door shut across a
+  doorway has no such way: the mesh, which has no door, plans the leg from
+  one of its sides to the other back through the doorway, through the
+  door's bounds, so it still ends the route. So does a door met again after
+  its way round, one on a straight swim line, a fifth on one route, and,
+  in a swim crossing's search, one met once the crossing's time is spent.
+  A second object further along the segment is walked round in turn. The
+  first shut door across the route that is not walked round answers
+  `path_incomplete` with `reachedPos` 1y short
   of its face along the route (or the start of the segment it stands across,
   when that is nearer) and the door as `door` (its guid, entry and
-  position), and nothing moved; `force` does not pass it (it is for ledges).
+  position, and `createdByGuid` when it was summoned: below), and nothing moved; `force` does not pass it (it is for ledges).
   A ghost (dead, with the ghost flag) passes shut doors and is not tested
   (operator decision, 2026-12-03): a released spirit walks through them in
   the original game, and it cannot use a key; a body raised mid-walk is
@@ -2166,7 +2187,9 @@ at the top of this document.
   standing against its outer face is not let through. A door that shuts
   across a walk already dispatched, or one whose grid was not loaded when it
   was planned, is found by the same test as the walk enters each segment and
-  on every tick along it: the walk runs on to 1y short of the door's face,
+  on every tick along it, and is walked round from where the body is when it
+  can be, as at planning (once a door each walk); otherwise the walk runs on
+  to 1y short of the door's face,
   stops there as at any route's end, and answers `path_incomplete` with that
   point as `reachedPos` and the door as `door`, after part of the walk (one
   that shuts within a tick of the body reaching it is not caught). Logged as
@@ -3149,9 +3172,13 @@ collision model within 20y of the route's extent; the door test under
 one stops the route), `scanned` (the game objects the grid search visited),
 `doors` (the doors among them) and `costUs`, and when one does, `door` (its
 guid), `entry`, `seg` (the route segment it stands across), `along` (yards
-from that segment's start to its face) and `reachedPos`. A door found shut
-during the walk logs the same record with `walking: true` and no search
-figures. A ghost's route is not tested and logs none.
+from that segment's start to its face) and `reachedPos`; `around` is how
+many door-type objects the route was taken round, when any were (the route
+`move_path` logs is then the one round them). A door found shut during the
+walk logs the same record with `walking: true` and no search figures, and
+one walked round from there logs `walking: true`, `shut: false`,
+`around: 1`, `door`, `entry`, `seg`, `along` and `pointCount` (the way
+round's points). A ghost's route is not tested and logs none.
 Each `move_to` that reaches the mesh also logs one `op: "move_path"` record at
 dispatch — `moveId`, `status` (`"ok"` when the walk was dispatched, else the
 `WB_MOVE_RESULT` status), `pointCount`, `points` (the resolved polyline,
