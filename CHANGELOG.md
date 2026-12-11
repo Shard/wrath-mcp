@@ -546,6 +546,19 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Changed
 
+- **Tested against AzerothCore `8a76e85d`** (upstream master of
+  2026-12-10, from `3cafaf4a`). That core stores `account.locale` as the
+  locale's name (`'enUS'`) where it stored a number, and the module now reads
+  it as the core's own auth does (`GetLocaleByName`); read as a number, every
+  session create logged a fatal SQL type warning and fell back to `enUS`.
+  Against an older core the number's text is not a name, so every session
+  plays in `enUS`. That core also writes `UNIT_FIELD_(RANGED_)ATTACK_POWER_MODS`
+  as the 3.3.5a client reads it, two int16 halves (the positive mods, then the
+  negative), where it wrote one int32; `attackPowerMods` on the wire is their
+  sum, the mod the core adds, so its meaning is unchanged. Read as one int32,
+  any negative mod made the field a large negative number and the SDK's
+  `attackPower` 0. Against an older core a negative mod now reads one lower.
+
 - **A door's state is on its row, and the rest of the door answers follow
   it.** `state.units()` rows of a door or a button carry `open`, its
   `goState` as every client in range is sent it, so a model sees a door
