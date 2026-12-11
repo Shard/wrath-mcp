@@ -2973,7 +2973,7 @@ Served in `SMSG_UPDATE_OBJECT` `fields` alongside the existing set:
   stamina, intellect, spirit: `UNIT_FIELD_STAT0`, the totals with buffs),
   `resistance0`-`resistance6` (`UNIT_FIELD_RESISTANCES`: armour, then holy,
   fire, nature, frost, shadow, arcane), `attackPower`, `attackPowerMods`
-  (signed), `attackPowerMultiplier` (float) and the same three `ranged…`
+  (signed: the field's two int16 halves, positive and negative mods, summed), `attackPowerMultiplier` (float) and the same three `ranged…`
   (`UNIT_FIELD_(RANGED_)ATTACK_POWER[_MODS|_MULTIPLIER]`; the server's total
   is (base + mods) × (1 + multiplier)) — these are PRIVATE/OWNER, so a pet's
   reach its owner too — and the floats `blockPct`, `dodgePct`, `parryPct`,

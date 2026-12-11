@@ -1075,8 +1075,8 @@ namespace WrathBench
         "on a leased token, the lease's allowGm)";
 
     // Whether the stock chat handler would take this text as a command:
-    // ChatHandler::ParseCommands's prefix test, exactly (AzerothCore 3cafaf4a,
-    // src/server/game/Chat/Chat.cpp:250-271). A '.' or '!', then neither the
+    // ChatHandler::ParseCommands's prefix test, exactly (AzerothCore 8a76e85d,
+    // src/server/game/Chat/Chat.cpp:323-343). A '.' or '!', then neither the
     // same character again nor the command delimiter. What follows is the
     // command lookup, which for an unknown command lets a player's line through
     // as chat; the module refuses at the prefix and runs no lookup.
@@ -1879,7 +1879,9 @@ namespace WrathBench
             "SELECT expansion, flags, mutetime, locale, recruiter, totaltime FROM account WHERE id = {}", accountId);
         uint8 expansion = 2;
         uint32 flags = 0, recruiter = 0, totaltime = 0;
-        uint8 locale = 0;
+        // account.locale is the locale's name ('enUS'), as the core's own
+        // auth reads it (WorldSocket::HandleAuthSession, GetLocaleByName).
+        LocaleConstant locale = LOCALE_enUS;
         int64 mutetime = 0;
         if (info)
         {
@@ -1887,7 +1889,7 @@ namespace WrathBench
             expansion = f[0].Get<uint8>();
             flags = f[1].Get<uint32>();
             mutetime = f[2].Get<int64>();
-            locale = f[3].Get<uint8>();
+            locale = GetLocaleByName(f[3].Get<std::string>());
             recruiter = f[4].Get<uint32>();
             totaltime = f[5].Get<uint32>();
         }
@@ -1914,7 +1916,7 @@ namespace WrathBench
         std::string name = s->account;
         WorldSession* ws = new WorldSession(accountId, std::move(name), flags, s->socket,
             SEC_PLAYER, expansion, static_cast<time_t>(mutetime),
-            static_cast<LocaleConstant>(locale), recruiter, false, false, totaltime);
+            locale, recruiter, false, false, totaltime);
         ws->ValidateAccountFlags();
         s->ws = ws;
 
@@ -10501,6 +10503,14 @@ namespace WrathBench
         return (double)fv;
     }
 
+    // UNIT_FIELD_(RANGED_)ATTACK_POWER_MODS: the positive mods as an int16 in
+    // the low half, the negative in the high (Unit::SetAttackPowerMods); their
+    // sum is the mod the core adds to the base.
+    static int32 AttackPowerModsOf(uint32 v)
+    {
+        return int32(int16(uint16(v & 0xFFFF))) + int32(int16(uint16(v >> 16)));
+    }
+
     static bool AppendNamedField(Json::Writer& f, uint8 typeId, uint32 index, uint32 v,
         PendingGuids& g, uint32* entryOut, uint32* petNumberOut)
     {
@@ -10571,11 +10581,14 @@ namespace WrathBench
                 // character's own, and its pet's): attack power as the core
                 // keeps it, base, signed mods and the float multiplier
                 // (Unit::GetTotalAttackPowerValue: (base + mods) x (1 + mult)).
+                // The mods field is two int16, the positive mods in the low
+                // half and the negative in the high (Unit::SetAttackPowerMods),
+                // served as their sum, the mod the core adds.
                 case UNIT_FIELD_ATTACK_POWER:                   f.Add("attackPower", v); return true;
-                case UNIT_FIELD_ATTACK_POWER_MODS:              f.Add("attackPowerMods", (int32)v); return true;
+                case UNIT_FIELD_ATTACK_POWER_MODS:              f.Add("attackPowerMods", AttackPowerModsOf(v)); return true;
                 case UNIT_FIELD_ATTACK_POWER_MULTIPLIER:        f.Add("attackPowerMultiplier", FloatOf(v)); return true;
                 case UNIT_FIELD_RANGED_ATTACK_POWER:            f.Add("rangedAttackPower", v); return true;
-                case UNIT_FIELD_RANGED_ATTACK_POWER_MODS:       f.Add("rangedAttackPowerMods", (int32)v); return true;
+                case UNIT_FIELD_RANGED_ATTACK_POWER_MODS:       f.Add("rangedAttackPowerMods", AttackPowerModsOf(v)); return true;
                 case UNIT_FIELD_RANGED_ATTACK_POWER_MULTIPLIER: f.Add("rangedAttackPowerMultiplier", FloatOf(v)); return true;
                 case UNIT_DYNAMIC_FLAGS:         f.Add("dynamicFlags", v); return true;
                 case UNIT_NPC_FLAGS:             f.Add("npcFlags", v); return true;
