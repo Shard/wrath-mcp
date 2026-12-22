@@ -14,6 +14,7 @@
 #include "WbLease.h"
 #include "WbRoute.h" // WbVec, the drop guard's verdict
 #include "WbSwim.h" // the crossing's misses (BenchSession)
+#include "WbWalk.h" // where the walk's packets put the body (MoveState)
 
 #include <array>
 #include <atomic>
@@ -175,6 +176,7 @@ namespace WrathBench
         int64_t fallStartMs{0};     // ... since when (the edge heartbeat), and
         uint64_t fallMs{0};         // ... how long the fall takes (FallMs): the segment is timed by it, not by the run
         bool swimming{false};       // the "client" is swimming: packets carry MOVEMENTFLAG_SWIMMING, pace is swim speed
+        Walk::Sent sent;            // the last points sent (SendMovePacket, AppendAckMovementInfo): whether the server has the body where the walk put it
         float sentO{0};             // orientation of the last movement packet sent (SendMovePacket): what the server and observers hold
         uint64_t moverGuid{0};      // the unit this walk drives when it is not the character (a vehicle, a possessed unit); 0 for the character
         bool flying{false};         // a straight flown leg: flight speed, no ledges, swum at swim speed where it is in water; areatriggers only for the character's own
@@ -637,8 +639,10 @@ namespace WrathBench
             // swimSegs); `swim` on the verdict when such a line is not clear.
             std::vector<uint8_t> swimSegs;
             bool swim{false};
-            // The route is planned from `from` rather than the mover's own
-            // position (the surface over a body under water: ResolveWater).
+            // Where the body starts (DoMoveTo's start), and `from`, which the
+            // route is planned from instead when it is set (the surface over a
+            // body under water: ResolveWater).
+            WbVec start;
             bool hasFrom{false};
             WbVec from;
             bool nearestSearched{false}; // target_off_mesh: the bounded search for mesh near the target ran
@@ -682,9 +686,10 @@ namespace WrathBench
         };
         // One pass of the cause ladder at x,y,z; reqZ is the z the agent asked
         // for (meshZ is reported relative to it).
-        // `from`, when given, is where the route starts instead of the mover's
-        // own position (ResolveWater: the surface over a body under water).
-        PathResolve ResolvePathAt(Unit* mover, float x, float y, float z, float reqZ, bool force = false,
+        // `start` is where the body is (DoMoveTo). `from`, when given, is
+        // where the route starts instead (ResolveWater: the surface over a
+        // body under water).
+        PathResolve ResolvePathAt(Unit* mover, WbVec const& start, float x, float y, float z, float reqZ, bool force = false,
             WbVec const* from = nullptr);
         // The tail of the cause ladder over a resolved polyline, the mesh's own
         // route and a steep re-plan alike: the endpoint lift, the start-snap leg,
@@ -712,7 +717,7 @@ namespace WrathBench
         // target, as a fallback after target_off_mesh otherwise; then the
         // mesh's walkable level over x,y when it is the column's only one
         // (`usedMeshZ`, with the level in `groundZOut`).
-        PathResolve ResolvePath(Unit* mover, float x, float y, float z, bool unitTarget,
+        PathResolve ResolvePath(Unit* mover, WbVec const& start, float x, float y, float z, bool unitTarget,
             bool* usedGroundZ = nullptr, float* groundZOut = nullptr, bool force = false, bool* usedMeshZ = nullptr,
             WbVec const* from = nullptr);
         // A ground move with either end under the surface of water deep
@@ -722,14 +727,14 @@ namespace WrathBench
         // straight dive at its ends. False, `out` untouched, when neither end
         // is under the surface: the mesh's route (ResolvePath) is the move.
         // The audit row (op: move_swim) is written into `audit`.
-        bool ResolveWater(Unit* mover, float x, float y, float z, bool force, PathResolve& out, Json::Writer& audit);
+        bool ResolveWater(Unit* mover, WbVec const& start, float x, float y, float z, bool force, PathResolve& out, Json::Writer& audit);
         // A surface swim the mesh has no route for (Swim::Across: it refused
         // the move, or ended it at the nearest mesh the start reaches): the
         // swim across to the surface hold over the point, the straight line
         // or under what stands across it (Swim::Cross), which replaces the
         // mesh's answer in `out` when it is clear. True when the swim was
         // tried (the audit row is then worth writing), whatever it found.
-        bool SwimAcross(Unit* mover, float x, float y, float z, PathResolve& out, Json::Writer& audit);
+        bool SwimAcross(Unit* mover, WbVec const& start, float x, float y, float z, PathResolve& out, Json::Writer& audit);
         // A move to ground the mesh does not link to the start's (Swim::Bridges:
         // it refused the move, path_incomplete, with the point's polygon on a
         // closed island the start cannot reach): the walk into the water on the
@@ -739,7 +744,7 @@ namespace WrathBench
         // that alone refused one (`replaced` then true). True when the
         // crossing was searched (the audit row is then worth writing),
         // whatever it found.
-        bool SwimBridge(BenchSession& s, Unit* mover, float x, float y, float z, bool unitTarget, bool force,
+        bool SwimBridge(BenchSession& s, Unit* mover, WbVec const& start, float x, float y, float z, bool unitTarget, bool force,
             PathResolve& out, Json::Writer& audit, bool* replaced);
 
         // AreaTrigger.dbc as the client ships it: the

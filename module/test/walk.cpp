@@ -168,11 +168,74 @@ static void Stall()
         "a 3y correction does not");
 }
 
+// A walk toward a far point re-sent every `everyMs`, as DoMoveTo and TickMover
+// run it: a tick applies the packets of the tick before, then runs the
+// request, then the walker. `own` starts the new walk at the walker's point
+// with its clock; without it, at the server's (what it used to do). Returns
+// how far the server has the body at the end.
+static float Resend(int64_t everyMs, int64_t tickMs, int64_t totalMs, bool own)
+{
+    float const pace = 7.0f;
+    float walker = 0.0f, server = 0.0f, queued = 0.0f;
+    int64_t last = 0, lastPacket = 0, lastSend = 0;
+    Walk::Sent sent;
+    sent.Note(0.0f, 0.0f, 0.0f);
+    auto send = [&](float at) { queued = at; sent.Note(at, 0.0f, 0.0f); };
+    for (int64_t now = tickMs; now <= totalMs; now += tickMs)
+    {
+        server = queued;
+        if (everyMs > 0 && now - lastSend >= everyMs)
+        {
+            lastSend = now;
+            if (own)
+                Check(sent.Holds(server, 0.0f, 0.0f), "the server has the body where the walk's packets put it");
+            else
+            {
+                walker = server;
+                last = now;
+            }
+            send(walker);
+            lastPacket = now;
+        }
+        walker += pace * float(Walk::StepMs(now - last)) / 1000.0f;
+        last = now;
+        if (now - lastPacket >= Walk::HEARTBEAT_MS)
+        {
+            send(walker);
+            lastPacket = now;
+        }
+    }
+    return walker;
+}
+
+static void Supersede()
+{
+    float const single = Resend(0, 50, 10000, true);
+    Check(Resend(100, 50, 10000, false) < 1.0f, "from the server's point, a walk re-sent every 100ms stays put (the bug)");
+    for (int64_t every : { int64_t(50), int64_t(100), int64_t(250), int64_t(350), int64_t(600) })
+        for (int64_t tick : { int64_t(10), int64_t(50) })
+        {
+            float const walked = Resend(every, tick, 10000, true);
+            Check(walked > single - 0.1f && walked < single + 0.1f, "re-sent at any rate, a walk covers what a single one does, no more");
+        }
+
+    Walk::Sent sent;
+    Check(!sent.Holds(0.0f, 0.0f, 0.0f), "nothing sent holds nothing");
+    sent.Note(1.0f, 0.0f, 0.0f);
+    sent.Note(5.0f, 0.0f, 0.0f);
+    sent.Note(5.0f, 0.0f, 0.0f);
+    Check(sent.Holds(5.0f, 0.0f, 0.0f) && sent.Holds(1.0f, 0.0f, 0.0f), "the last two points, a repeat being one");
+    Check(!sent.Holds(3.0f, 0.0f, 0.0f), "a body moved by something else is held by neither");
+    sent.Note(9.0f, 0.0f, 0.0f);
+    Check(!sent.Holds(1.0f, 0.0f, 0.0f), "the point before them is forgotten");
+}
+
 int main()
 {
     Clock();
     Budget();
     Stall();
+    Supersede();
     if (failures == 0)
         std::printf("ok\n");
     return failures;
