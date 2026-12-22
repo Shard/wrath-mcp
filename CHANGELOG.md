@@ -568,6 +568,9 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Changed
 
+- **Bun 1.4.5, from 1.4.4**, for its security fixes. No snippet tried reads
+  differently on it; `scripts/bun-diff.ts` prints what does between any two Bun
+  binaries.
 - **A door's state is on its row, and the rest of the door answers follow
   it.** `state.units()` rows of a door or a button carry `open`, its
   `goState` as every client in range is sent it, so a model sees a door
