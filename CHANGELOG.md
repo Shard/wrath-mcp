@@ -82,6 +82,9 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
   `SMSG_GAMEOBJECT_QUERY_RESPONSE` carries `lockSkills`. In the SDK:
   `recipe` on `state.spells()` rows, `requiresSkill` and `hooked` on
   `state.units()` rows, and `learned` on `buySpell`'s result.
+  The module does not query the items a book row names: `state.spell(id)` and
+  `castSpell` ask for that recipe's, and learning a profession brings no item
+  answers. The event line of a learned spell leaves the recipe out.
 - **The auction house.** The raw allowlist takes `MSG_AUCTION_HELLO`, the
   three auction lists, `CMSG_AUCTION_SELL_ITEM`, `_PLACE_BID` and
   `_REMOVE_ITEM`, and the module serves every answer and notice a client

@@ -2746,8 +2746,11 @@ same id in its template's `data[0]` and its reach in yards in `data[1]`) and
 `creates` (`{ "itemId", "count", "maxCount"? }`). From SkillLineAbility.dbc,
 for a profession's spell only: `skillId`, and `yellowAt` / `grayAt`, the skill
 values the recipe's name changes colour at (green is halfway; gray teaches
-nothing). The items named are queried like a vendor list's, so their
-`SMSG_ITEM_QUERY_SINGLE_RESPONSE` follows:
+nothing). The module does not query the items a book row names, for a
+crafter's book names over a thousand: a consumer sends the
+`CMSG_ITEM_QUERY_SINGLE` (`raw`) for the ones it wants to name, as a client
+does when it draws a recipe. The item a refusal names (`SMSG_CAST_FAILED`'s
+`missingItem`, `toolItems`) is still queried:
 
 | opcode | id | `data` fields |
 |---|---|---|

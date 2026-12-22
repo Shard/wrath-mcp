@@ -11275,15 +11275,15 @@ namespace WrathBench
     // it makes; from its SkillLineAbility.dbc the profession it belongs to
     // and the skill values its name turns yellow and gray at in that window
     // (green is halfway, Player::UpdateCraftSkill). Each is omitted when there is none, so a combat
-    // spell's row does not grow. The items named go to `itemEntries`, queried
-    // like any other cache miss.
-    static void AddRecipeFields(Json::Writer& w, uint32 spellId, SpellEntry const* e, std::vector<uint32_t>& itemEntries)
+    // spell's row does not grow. The items named are not queried here: a
+    // crafter's book names over a thousand, and a client asks for one's
+    // template when it draws the recipe.
+    static void AddRecipeFields(Json::Writer& w, uint32 spellId, SpellEntry const* e)
     {
         std::string reagents;
         for (std::size_t i = 0; i < e->Reagent.size(); ++i)
             if (e->Reagent[i] > 0 && e->ReagentCount[i])
             {
-                itemEntries.push_back(uint32(e->Reagent[i]));
                 reagents += (reagents.empty() ? "" : ",")
                     + Json::Writer().Add("itemId", (uint32)e->Reagent[i]).Add("count", e->ReagentCount[i]).Str();
             }
@@ -11298,8 +11298,6 @@ namespace WrathBench
                 w.Raw(key, "[" + out + "]");
         };
         idList("toolItems", e->Totem);
-        for (uint32 id : e->Totem)
-            itemEntries.push_back(id); // QueryItems skips 0
         idList("toolCategories", e->TotemCategory);
         if (e->RequiresSpellFocus)
             w.Add("spellFocus", e->RequiresSpellFocus);
@@ -11314,7 +11312,6 @@ namespace WrathBench
                 if (high > std::max<int32>(low, 1))
                     made.Add("maxCount", high);
                 w.Raw("creates", made.Str());
-                itemEntries.push_back(e->EffectItemType[i]);
                 break;
             }
         SkillLineAbilityMapBounds const bounds = sSpellMgr->GetSkillLineAbilityMapBounds(spellId);
@@ -11339,7 +11336,7 @@ namespace WrathBench
     // which the server corrects for itself (SpellInfoCorrections). Each is
     // omitted when the DBC says nothing. Spellbook rows only: AddSpellFields
     // rides on every aura and cast event, which have no use for it.
-    static void AddSpellbookFields(Json::Writer& w, uint32 spellId, std::vector<uint32_t>& itemEntries)
+    static void AddSpellbookFields(Json::Writer& w, uint32 spellId)
     {
         AddSpellFields(w, spellId);
         SpellEntry const* e = sSpellStore.LookupEntry(spellId);
@@ -11356,14 +11353,14 @@ namespace WrathBench
                 w.Add("form", (uint32)e->EffectMiscValue[i]);
                 break;
             }
-        AddRecipeFields(w, spellId, e, itemEntries);
+        AddRecipeFields(w, spellId, e);
     }
 
-    static std::string SpellJson(uint32 spellId, std::vector<uint32_t>& itemEntries)
+    static std::string SpellJson(uint32 spellId)
     {
         Json::Writer w;
         w.Add("spellId", spellId);
-        AddSpellbookFields(w, spellId, itemEntries);
+        AddSpellbookFields(w, spellId);
         return w.Str();
     }
 
@@ -12397,7 +12394,7 @@ namespace WrathBench
                     {
                         uint32 spellId; uint16 slot; p >> spellId >> slot;
                         if (i) spells += ',';
-                        spells += SpellJson(spellId, itemEntries);
+                        spells += SpellJson(spellId);
                     }
                     spells += "]";
                     // Upstream quirk (AzerothCore Player::_LoadSpells,
@@ -12437,7 +12434,7 @@ namespace WrathBench
                     name = "SMSG_LEARNED_SPELL";
                     uint32 spellId; p >> spellId;
                     w.Add("spellId", spellId);
-                    AddSpellbookFields(w, spellId, itemEntries);
+                    AddSpellbookFields(w, spellId);
                     break;
                 }
                 case SMSG_REMOVED_SPELL:
@@ -12454,7 +12451,7 @@ namespace WrathBench
                     name = "SMSG_SUPERCEDED_SPELL";
                     uint32 oldId, newId; p >> oldId >> newId;
                     w.Add("supersededSpellId", oldId).Add("spellId", newId);
-                    AddSpellbookFields(w, newId, itemEntries);
+                    AddSpellbookFields(w, newId);
                     break;
                 }
                 case SMSG_SPELL_COOLDOWN:

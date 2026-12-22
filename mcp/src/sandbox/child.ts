@@ -128,7 +128,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
-import { API_MD_PATH as SDK_API_MD_PATH, EventAbortedError, isGroupOrWhisperChat, mergeHintText, WrathClient, type StreamEvent } from "@wrathbench/sdk";
+import { API_MD_PATH as SDK_API_MD_PATH, EventAbortedError, isGroupOrWhisperChat, mergeHintText, SPELL_RECIPE_FIELDS, WrathClient, type StreamEvent } from "@wrathbench/sdk";
 import { callSiteLabel, SNIPPET_URL } from "./call-site";
 import { keepsAnswer, reparseFrame } from "./client-cache";
 import { toJsonSafe } from "../jsonsafe";
@@ -518,7 +518,7 @@ function actionNames(client: WrathClient, body: Record<string, unknown>): Action
       if (n !== undefined) names.target = n;
     }
     if (typeof body["spellId"] === "number") {
-      const n = state.spell(body["spellId"])?.name;
+      const n = state.bookSpell(body["spellId"])?.name;
       if (n !== undefined) names.spell = n;
     }
     let item: string | undefined;
@@ -2101,6 +2101,19 @@ function installSeat(seat: Seat): void {
   forwardClientCache(seat);
 }
 
+/** The events that put one spell in the book. */
+const BOOK_CHANGES: ReadonlySet<string> = new Set(["SMSG_LEARNED_SPELL", "SMSG_SUPERCEDED_SPELL"]);
+
+/**
+ * A book event's line says which spell came. What its recipe takes is a page
+ * of ids that `state.spell(id)` holds with their names, and learning a
+ * profession brings seven such lines at once.
+ */
+function withoutRecipe(data: unknown): unknown {
+  if (typeof data !== "object" || data === null) return data;
+  return Object.fromEntries(Object.entries(data).filter(([k]) => !SPELL_RECIPE_FIELDS.has(k)));
+}
+
 /**
  * An event as every reader of the buffer gets it: JSON-safe and depth-limited,
  * plus what each extension resolved for it as it arrived.
@@ -2110,7 +2123,7 @@ function eventSummary(seat: Seat, e: StreamEvent): EventSummary {
     seq: e.seq,
     ts: e.ts,
     opcode: e.opcode,
-    data: toJsonSafe(e.data, 5),
+    data: toJsonSafe(BOOK_CHANGES.has(e.opcode) ? withoutRecipe(e.data) : e.data, 5),
     schemaError:
       "schemaError" in e && e.schemaError !== undefined ? String(e.schemaError) : undefined,
   };
