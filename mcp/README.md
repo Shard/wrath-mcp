@@ -50,6 +50,20 @@ rules — on x86-64 or arm64, and refuses to start without it; what it confines
 and what it leaves to the deployment's network policy is
 `docs/ARCHITECTURE.md` ("The sandbox").
 
+### As one executable (prototype)
+
+`bun run build:exe` writes `dist/wrath-mcp`: this server, its confined child,
+the gateway (`wrath-mcp gateway …`) and the grants command (`wrath-mcp
+grants …`) with Bun inside, for a machine that has neither Bun nor this
+repository. It takes the same flags and environment and needs the same Linux
+and the same worldserver. A harness with a sandbox child of its own still needs
+the source. `src/launch.ts` is how it starts its own processes; the paths a
+snippet can see (`API_MD_PATH`, a stack frame) are the executable's.
+
+`bench/` measures either: `bun mcp/bench/bench.ts --build
+exe=$PWD/dist/wrath-mcp`, and `bench/profile.ts` says where the child's CPU
+goes.
+
 ## Connect an MCP client
 
 This is how an agent of your own drives a character: its MCP client launches
