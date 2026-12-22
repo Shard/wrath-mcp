@@ -834,7 +834,9 @@ acked with `moveId` alone like any refusal, and nothing is sent, not even the
 redirect's stop; a walk still running then ends `rooted` first. A stun is
 the same refusal under its own status, `stunned` (Roots, below): the unit
 the client moves carries `UNIT_FLAG_STUNNED`, the client-visible bit that
-tells a stun from a root.
+tells a stun from a root. While the server withholds the character from its
+client ("Vehicles and possession", below) a `move_to` is refused
+`no_control`.
 
 While the client moves another unit (a vehicle's driving seat, a possession:
 "Vehicles and possession", below), the walk is that unit's — its guid on
@@ -926,7 +928,8 @@ refused where it swims, and its `path_incomplete` carries `swim: true` beside
 Stop moving (sends `MSG_MOVE_STOP` where the character currently is). Always
 acks `200 { "ok": true, "action": "stop" }`; if a move was in
 progress it additionally ends with a `WB_MOVE_RESULT` status `stopped`, or
-`rooted` (or `stunned`) with no packet when a root has already stopped it. While the client
+`rooted` (or `stunned`) with no packet when a root has already stopped it. With
+control withheld (`no_control`) it sends nothing. While the client
 moves another unit the stop is that unit's ("Vehicles and possession"). A
 stop mid-flight leaves the body hovering where it stopped, and a stop while
 the body falls sends nothing (Flying, above).
@@ -948,6 +951,8 @@ Additional errors: `400 {"ok":false,"error":"missing_face_target","action":"face
 `409 {"ok":false,"error":"stunned"}` (the unit the client moves is stunned:
 a stunned client cannot turn, Roots below; nothing sent; a root alone does
 not refuse it),
+`409 {"ok":false,"error":"no_control"}` (the server withholds the character,
+"Vehicles and possession" below; nothing sent),
 `409 {"ok":false,"error":"falling"}` (the body is falling, Flying above;
 nothing sent),
 `409 {"ok":false,"error":"moving"}` (stop first, or supersede with `move_to`),
@@ -996,7 +1001,7 @@ nothing sent, `409 {"ok":false,"error":<code>}`: `controlling` (the client
 moves another unit), `falling` (already on an arc), `flying` (hovering on a
 flying mount, move_to "Flying"), `in_flight` (on a taxi flight or a
 server spline: a charge, a scripted jump), `stunned` (StunnedFor),
-`rooted`, `moving` (a
+`rooted`, `no_control` (the server withholds the character), `moving` (a
 walk is running: stop first, as for `face`), `swimming` (a swimmer's jump
 key swims up; a `move_to` to a point above does that), `on_transport` (aboard a
 transport or a vehicle seat: the arc is not carried by the deck).
@@ -1187,6 +1192,25 @@ whose handler does nothing a non-GM client could not do:
   second (`antidos_opcode_policies`, a delay and not a kick).
   `CMSG_AUCTION_LIST_PENDING_SALES` is not on the list: the core's answer is
   always empty
+- arena: `CMSG_BATTLEMASTER_JOIN_ARENA` (`u64 battlemaster, u8 size, u8 as
+  group, u8 rated`, size 0 for 2v2, 1 for 3v3, 2 for 5v5; answered with
+  `SMSG_BATTLEFIELD_STATUS` status 1 to everyone queued, and
+  `SMSG_GROUP_JOINED_BATTLEGROUND` to a group or on most refusals),
+  `CMSG_BATTLEFIELD_PORT` (`u8 arena type, u8 0x0E, u32 BattlemasterList id,
+  u16 0x1F90, u8 action`: 1 enters the match an invitation names, 0 leaves
+  the queue or declines, for the whole group queued together; the first four
+  are the status packet's own), `CMSG_LEAVE_BATTLEFIELD` (`u8, u8, u32, u16`,
+  none read; dropped in combat until the match has ended) and
+  `CMSG_BATTLEFIELD_STATUS` (empty; restates the queue or match the character
+  is in, and answers nothing for one in neither). The SDK's arena calls build
+  them. The join is dropped without a word when the guid is no battlemaster
+  on the map, the character is below the bracket's level, already in a match,
+  or asks as a group without leading one; a rated join also when no season
+  runs. The handler tests no range, where a client has to open the
+  battlemaster's frame, so the SDK refuses a join out of reach itself.
+  `CMSG_BATTLEMASTER_HELLO`, which opens that frame, is not on the list: the
+  join reads nothing it sets. Neither is `CMSG_BATTLEMASTER_JOIN`, the
+  battlegrounds' own
 - party: `CMSG_GROUP_INVITE` (`cstring name, u32 0`), `CMSG_GROUP_ACCEPT`
   (`u32 0`), `CMSG_GROUP_DECLINE` (empty), `CMSG_GROUP_UNINVITE` (`cstring
   name`), `CMSG_GROUP_UNINVITE_GUID` (`u64 guid, cstring reason`),
@@ -1473,7 +1497,9 @@ Delivery guarantees:
   `SMSG_AURA_UPDATE_ALL` and, for a unit swinging at something, its
   `SMSG_ATTACKSTART` (what `VisibleNotifier::SendToSelf` sends for objects
   entering view); then `SMSG_PET_SPELLS` when a pet is out, as the login
-  sends it once the pet is loaded; then `WB_REPLAY_DONE` with the count of
+  sends it once the pet is loaded; then, for a character in an arena queue or
+  match, the `SMSG_BATTLEFIELD_STATUS` a client asks for at login; then
+  `WB_REPLAY_DONE` with the count of
   objects restated. A passenger of the character's own transport is built
   twice, by `SendInitSelf` and by the visibility pass, as at login; a
   consumer merges the second create into the first. `WB_AREA` and
@@ -1569,7 +1595,10 @@ server. The exact `opcode` strings emitted are: `MSG_MOVE_START_FORWARD`,
 `MSG_MOVE_START_TURN_LEFT`, `MSG_MOVE_START_TURN_RIGHT`, `MSG_MOVE_STOP_TURN`,
 `MSG_MOVE_SET_FACING`, `MSG_MOVE_HEARTBEAT`, `MSG_MOVE_FALL_LAND`,
 `MSG_MOVE_START_SWIM`, `MSG_MOVE_STOP_SWIM`, `MSG_MOVE_SET_RUN_MODE`,
-`MSG_MOVE_SET_WALK_MODE`, `MSG_MOVE_TELEPORT_ACK`; any other movement opcode in
+`MSG_MOVE_SET_WALK_MODE`, `MSG_MOVE_TELEPORT` (0x0C5: a unit teleported on
+the same map, by a blink, a port or an arena's lift, `pos` where it arrived; players and creatures alike, and
+never sent to the character it is about),
+`MSG_MOVE_TELEPORT_ACK`; any other movement opcode in
 the observed set is emitted with the bare fallback name `MSG_MOVE`. The bench
 character's own synthesized movement is not echoed by the server; own position
 comes from `WB_MOVE_PROGRESS` / `WB_MOVE_RESULT` below and from the self
@@ -1818,7 +1847,14 @@ the bar is cast from with `CMSG_PET_CAST_SPELL` and `CMSG_PET_ACTION`, raw,
 as a pet's is); the end of either (`Unit::RemoveCharmedBy`) sends
 `(unit, 0)`, `(character, 1)`, makes the character the mover again and
 removes the bar (guid 0). A fear or confusion sends `(character, 0)` and
-`(character, 1)` with no mover change; login and every far teleport make the
+`(character, 1)` with no mover change, and an arena match that ends sends
+`(character, 0)` alone (`Battleground::BlockMovement`). Between the two a
+client takes no movement input, and the server trusts it to: its handlers
+apply a movement packet that arrives all the same. So the module holds the
+character still for that time, `no_control` on every movement action, until
+the grant, a teleport or a new world, any of which gives a client its
+character back (the core withholds it again after a teleport while a fear
+lasts, `HandleMoveTeleportAck`); login and every far teleport make the
 character its own mover without a packet
 (`Player::SendInitialPacketsAfterAddToMap`). The packet is served as an event
 (the movement table below), and the module keeps the mover as a client does
@@ -1981,8 +2017,9 @@ not need it, docs/CONTRACTS.md):
   `powerType` (the last four unpacked from UNIT_FIELD_BYTES_0),
   `standState` (byte 0 of UNIT_FIELD_BYTES_1, `UnitStandStateType`: 0
   stand, 1 sit, 2-6 chairs, 3 sleep, 7 dead, 8 kneel, 9 submerged),
-  `shapeshiftForm` (byte 3 of UNIT_FIELD_BYTES_2, `ShapeshiftForm`, 0 none;
-  the rest of both words is dropped), and
+  `shapeshiftForm` (byte 3 of UNIT_FIELD_BYTES_2, `ShapeshiftForm`, 0 none)
+  and `pvpFlags` (byte 1 of the same, `UnitPVPStateFlags`: 0x01 PvP, 0x04
+  free-for-all, 0x08 sanctuary; the rest of both words is dropped), and
   `summonedByGuid`, `createdByGuid`, `charmedByGuid` (the
   PUBLIC owner fields as guid strings — a pet's master; `"0"` when unset) and
   `petNumber` (UNIT_FIELD_PETNUMBER; on first sight of a unit with a non-zero
@@ -2011,7 +2048,8 @@ not need it, docs/CONTRACTS.md):
 - players additionally: `playerFlags` (served as the raw integer; the module
   names no bit off it. The SDK decodes `PLAYER_FLAGS_GHOST` and
   `PLAYER_FLAGS_RESTING` SDK-side — a naming of already-served
-  data, not a new tap)
+  data, not a new tap) and `arenaFaction` (byte 3 of PLAYER_BYTES_3: the side
+  in an arena match, 1 gold, 0 green, and 0 outside one)
 - game objects: `goDisplayId`, `goFlags`, `goFaction`, `goLevel`, `goState`,
   `goType`
 - corpses: `corpseOwnerGuid` (CORPSE_FIELD_OWNER, PUBLIC, as a guid string:
@@ -2379,6 +2417,11 @@ at the top of this document.
   flown.
 - `stunned` — a stun holds the unit the client moves (Roots, below): as
   `rooted` in every respect, refusal or stopped walk, under its own name.
+- `no_control` — the server has withheld the character from its client: a
+  fear, a confusion, an arena match that has ended ("Vehicles and
+  possession", below). A refusal with no `pathLength` and nothing sent, or a
+  walk it ended, which sends the stop a client does unless the server is
+  already moving the body.
 - `rooted` — a root holds the character (Roots, below). A
   refusal: the `move_to` arrived while the character was rooted and nothing
   was sent; it carries no `pathLength`. A walk the root stopped: the root ack
@@ -2857,7 +2900,27 @@ money of a sale arrives `MailDeliveryDelay` (an hour by default) after it.
 `SMSG_AUCTION_REMOVED_NOTIFICATION` (0x28D) is in the opcode table and the core
 never sends it; a bidder whose auction was cancelled learns of it by mail.
 
-The dungeon finder, guilds, battlegrounds, dual spec and equipment sets stay
+Arena (`BattlegroundMgr.cpp`, `Battleground.cpp`): the queue, the match and
+its scoreboard. A side is `arenaFaction`, 1 gold and 0 green, whatever the
+faction of the players on it, and every player in an arena carries the
+free-for-all bit (`pvpFlags` 0x04), which is what makes the other side
+attackable. The match's announcements are chat (`CHAT_MSG_BG_SYSTEM_NEUTRAL`,
+36), and the players alive on each side world states 3600 (green) and 3601
+(gold).
+
+| opcode | id | `data` fields |
+|---|---|---|
+| `SMSG_BATTLEFIELD_STATUS` | 0x2D4 | `{ "slot": <u32>, "status": <u32>, ... }` — one queue slot (`BuildBattlegroundStatusPacket`), sent on every change and as the answer to `CMSG_BATTLEFIELD_STATUS`. `status` 0 the slot is empty (the queue or the match was left) and nothing follows. Otherwise also `arenaType` (2, 3 or 5 a side), `arena` <bool>, `bgTypeId` (BattlemasterList.dbc: 6 is any arena), `minLevel`, `maxLevel`, `instanceId`, `rated` <bool>; then by status: 1 waiting `averageWaitMs`, `waitedMs`; 2 invited `map`, `mapName`?, `inviteLeftMs` (until the invitation lapses); 3 in the match `map`, `mapName`?, `closesInMs` (0 while it runs; once it has ended, until everyone is sent back), `elapsedMs` (since the preparation began, which lasts a minute), `arenaFaction` |
+| `SMSG_GROUP_JOINED_BATTLEGROUND` | 0x2E8 | `{ "result": <i32> }` — the verdict on a join: above 0 the BattlemasterList id queued for, else a `GroupJoinBattlegroundResult` (-3 wrong party size, -5 already queued, -8 in a battleground, -10 members in different level brackets, -11 a member was unavailable, -12 the group join failed, -13 using the dungeon finder). The u64 after -11 and -12 is always 0 and not served. A solo join that worked gets the status packet alone |
+| `MSG_PVP_LOG_DATA` | 0x2E0 | `{ "ended": <bool>, "winner"?: <u32>, "teams": [2 x { "arenaFaction", "name", "ratingLost", "ratingGained", "matchmakerRating" }], "players": [{ "guid", "arenaFaction", "killingBlows", "damage", "healing" }] }` — the scoreboard, sent as the match ends; `winner` 0 green, 1 gold, 2 neither. A player who left before the end is not on it. In an arena the core answers no request for it, so the opcode is not on the raw list; a battleground's form is not served |
+| `SMSG_BATTLEGROUND_PLAYER_JOINED` | 0x2EC | `{ "guid" }` — a player of the character's own side entered |
+| `SMSG_BATTLEGROUND_PLAYER_LEFT` | 0x2ED | `{ "guid" }` — a player of the character's own side left |
+
+As a match ends the server withholds each player from its client
+(`SMSG_CLIENT_CONTROL_UPDATE`; "Vehicles and possession", above), and two
+minutes later sends everyone still there back to where they queued.
+
+The dungeon finder, guilds, battlegrounds, duels, dual spec and equipment sets stay
 outside both lists (deferred until single-player play is validated;
 docs/CONTRACTS.md).
 

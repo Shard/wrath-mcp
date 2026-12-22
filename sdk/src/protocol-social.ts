@@ -321,6 +321,46 @@ export const auctionOwnerNotificationDataSchema = z.looseObject({
 });
 export type AuctionOwnerNotificationData = z.infer<typeof auctionOwnerNotificationDataSchema>;
 
+// ----------------------------------------------------------------- arena
+
+/** `SMSG_BATTLEFIELD_STATUS`: one queue slot. `status` 0 is an empty slot and carries nothing else; 1 waiting, 2 invited, 3 in the match. */
+export const battlefieldStatusDataSchema = z.looseObject({
+  slot: z.number(),
+  status: z.number(),
+  arenaType: z.number().optional(),
+  arena: z.boolean().optional(),
+  bgTypeId: z.number().optional(),
+  rated: z.boolean().optional(),
+  averageWaitMs: z.number().optional(),
+  waitedMs: z.number().optional(),
+  map: z.number().optional(),
+  mapName: z.string().optional(),
+  inviteLeftMs: z.number().optional(),
+  /** 0 while the match runs; once it has ended, until everyone is sent back. */
+  closesInMs: z.number().optional(),
+  /** Since the preparation began. */
+  elapsedMs: z.number().optional(),
+  /** 1 gold, 0 green. */
+  arenaFaction: z.number().optional(),
+});
+export type BattlefieldStatusData = z.infer<typeof battlefieldStatusDataSchema>;
+
+/** `SMSG_GROUP_JOINED_BATTLEGROUND`: the verdict on a join; 0 and below is a refusal (`arenaJoinText` names them). */
+export const groupJoinedBattlegroundDataSchema = z.looseObject({ result: z.number() });
+export type GroupJoinedBattlegroundData = z.infer<typeof groupJoinedBattlegroundDataSchema>;
+
+/** `MSG_PVP_LOG_DATA`: an arena's scoreboard as the match ends. `winner` 0 green, 1 gold, 2 neither. */
+export const pvpLogDataSchema = z.looseObject({
+  ended: z.boolean(),
+  winner: z.number().optional(),
+  teams: z.array(z.looseObject({ arenaFaction: z.number(), name: z.string(), ratingLost: z.number(), ratingGained: z.number(), matchmakerRating: z.number() })),
+  players: z.array(z.looseObject({ guid: guidSchema, arenaFaction: z.number(), killingBlows: z.number(), damage: z.number(), healing: z.number() })),
+});
+export type PvpLogData = z.infer<typeof pvpLogDataSchema>;
+
+/** `SMSG_BATTLEGROUND_PLAYER_JOINED` / `_LEFT`: a player of the character's own side. */
+export const battlegroundPlayerDataSchema = z.looseObject({ guid: guidSchema });
+
 // ----------------------------------------------------------------- trade
 
 /** `SMSG_TRADE_STATUS`: a `TradeStatus` code (`tradeStatusText` names them) with the fields that status carries. */

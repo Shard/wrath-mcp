@@ -32,6 +32,10 @@ import {
   lootRollDataSchema,
   lootRollWonDataSchema,
   lootStartRollDataSchema,
+  battlefieldStatusDataSchema,
+  battlegroundPlayerDataSchema,
+  groupJoinedBattlegroundDataSchema,
+  pvpLogDataSchema,
   auctionBidderNotificationDataSchema,
   auctionCommandResultDataSchema,
   auctionHelloDataSchema,
@@ -695,6 +699,10 @@ export const updateFieldsSchema = z.looseObject({
   powerType: z.number().optional(),
   // players
   playerFlags: z.number().optional(),
+  /** Byte 1 of `UNIT_FIELD_BYTES_2`: 0x01 PvP, 0x04 free-for-all, 0x08 sanctuary. */
+  pvpFlags: z.number().optional(),
+  /** The side in an arena match: 1 gold, 0 green, and 0 outside one. */
+  arenaFaction: z.number().optional(),
   // players, self only (the server marks these PRIVATE)
   money: z.number().optional(),
   xp: z.number().optional(),
@@ -890,6 +898,8 @@ export const MOVE_OPCODES = [
   "MSG_MOVE_STOP_SWIM",
   "MSG_MOVE_SET_RUN_MODE",
   "MSG_MOVE_SET_WALK_MODE",
+  // Another unit's same-map teleport (a blink, a port): `pos` is where it arrived.
+  "MSG_MOVE_TELEPORT",
   // The one entry about self: the server's side of a same-map teleport
   // (Hearthstone, graveyard port). `guid` is our own, `pos` the arrival point.
   "MSG_MOVE_TELEPORT_ACK",
@@ -920,6 +930,7 @@ export const MOVE_STATUSES = [
   "cannot_fly",
   "knocked_back",
   "controlling",
+  "no_control",
 ] as const;
 export type KnownMoveStatus = (typeof MOVE_STATUSES)[number];
 /** Widened, so a status this revision does not know still parses. */
@@ -2678,6 +2689,11 @@ export const eventDataSchemas = {
   SMSG_AUCTION_BIDDER_LIST_RESULT: auctionListDataSchema,
   SMSG_AUCTION_BIDDER_NOTIFICATION: auctionBidderNotificationDataSchema,
   SMSG_AUCTION_OWNER_NOTIFICATION: auctionOwnerNotificationDataSchema,
+  SMSG_BATTLEFIELD_STATUS: battlefieldStatusDataSchema,
+  SMSG_GROUP_JOINED_BATTLEGROUND: groupJoinedBattlegroundDataSchema,
+  MSG_PVP_LOG_DATA: pvpLogDataSchema,
+  SMSG_BATTLEGROUND_PLAYER_JOINED: battlegroundPlayerDataSchema,
+  SMSG_BATTLEGROUND_PLAYER_LEFT: battlegroundPlayerDataSchema,
   SMSG_SHOW_BANK: showFrameDataSchema,
   SMSG_BUY_BANK_SLOT_RESULT: buyBankSlotResultDataSchema,
   SMSG_TRADE_STATUS: tradeStatusDataSchema,

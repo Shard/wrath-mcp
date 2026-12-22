@@ -71,6 +71,8 @@ import {
   type GroupListData,
   type GroupMemberData,
   type GroupNameData,
+  type BattlefieldStatusData,
+  type PvpLogData,
   type AuctionBidderNotificationData,
   type AuctionHelloData,
   type AuctionListData,
@@ -143,6 +145,10 @@ import {
 export * from "./state-social";
 
 import {
+  ARENA_PREPARATION_MS,
+  arenaSide,
+  type ArenaResult,
+  type ArenaState,
   auctionHouseName,
   auctionMailOf,
   auctionMailText,
@@ -854,7 +860,8 @@ export interface SelfState extends UnitFieldsState {
    * (`Player::SetClientControl`): `mover` is our own guid, or the vehicle or
    * possessed unit the server handed over (a vehicle's driving seat, the Eye
    * of Acherus), and `allowMove` whether it may be moved at all — false while
-   * feared or confused, and between a handover ending and control of the
+   * feared or confused, from the end of an arena match until you are back
+   * outside, and between a handover ending and control of the
    * character returning. The handed-over unit's spells are its control bar,
    * `pet()`, cast with `petCast`. `undefined` until a control update has
    * been observed: a client starts in control of itself.
@@ -1952,7 +1959,8 @@ export interface UnitView {
   readonly maxHealth: number | undefined;
   /**
    * `true` when health was observed *and* is 0, and on every `corpse` (a
-   * player's body, which is dead by what it is). Unobserved stays
+   * player's body, which is dead by what it is). In an arena a player who
+   * released reads dead too, though a ghost has 1 health. Unobserved stays
    * undefined, and so does anything with no health to observe (a game object,
    * a spell's ground effect).
    */
@@ -2035,7 +2043,9 @@ export interface UnitView {
    * neutral while at war). Your own pets and summons, and party members and
    * theirs, are friendly. Undefined for game objects, and until both rows
    * (and, for a reputation faction, the reputation pane) have arrived.
-   * Not modelled: a duel opponent, free-for-all PvP areas and the
+   * Where the server marks both you and another player free-for-all (every
+   * arena, and the few open-world pits), that player and its pets are
+   * hostile whatever their faction. Not modelled: a duel opponent and the
    * quest-scripted forced reactions (`SMSG_SET_FORCED_REACTIONS` is not
    * tapped).
    */
@@ -2120,6 +2130,12 @@ const FACTION_TEMPLATE_HATES_ALL_EXCEPT_FRIENDS = 0x2000;
 const PLAYER_FLAGS_CONTESTED_PVP = 0x0000_0100;
 /** `UNIT_FLAG_PLAYER_CONTROLLED`: a player, or a unit a player controls. */
 const UNIT_FLAG_PLAYER_CONTROLLED = 0x0000_0008;
+/** `UNIT_BYTE2_FLAG_FFA_PVP`, a bit of `pvpFlags`: set on every player in an arena and in the open world's few free-for-all pits. */
+const PVP_FLAG_FREE_FOR_ALL = 0x04;
+
+function isFreeForAll(pvpFlags: number | undefined): boolean {
+  return ((pvpFlags ?? 0) & PVP_FLAG_FREE_FOR_ALL) !== 0;
+}
 /** The ranks in order, Hated 0 .. Exalted 7, as the core numbers `ReputationRank`. */
 const REPUTATION_RANK_ORDER: readonly ReputationRank[] = [
   "Hated", "Hostile", "Unfriendly", "Neutral", "Friendly", "Honored", "Revered", "Exalted",
@@ -2471,6 +2487,7 @@ export interface StateSnapshot {
   readonly group: GroupState | undefined;
   readonly mailbox: MailboxState | undefined;
   readonly auctionHouse: AuctionHouseState | undefined;
+  readonly arena: ArenaState | undefined;
   readonly bank: BankContents;
   readonly buyback: readonly BuybackItem[];
   readonly trade: TradeState | undefined;
@@ -2682,6 +2699,11 @@ export class StateCache {
 
   private mailState: MailboxState | undefined;
   private auctionState: AuctionHouseState | undefined;
+  /** The last status of the arena queue slot; `status` 0 once it emptied. */
+  private arenaSlot: Observed<BattlefieldStatusData> | undefined;
+  private arenaLog: Observed<PvpLogData> | undefined;
+  /** Our own `pvpFlags` (`mergeFields`). */
+  private selfPvpFlags = 0;
   /** auction id -> the row last listed for it, at most `AUCTION_ROWS_KEPT`, the oldest listed dropped first. */
   private readonly auctionRows = new Map<number, AuctionRowData>();
 
@@ -3674,6 +3696,60 @@ export class StateCache {
     this.auctionPatch({ notices: notices.slice(-AUCTION_NOTICES_KEPT) }, seq, ts);
   }
 
+  // ----------------------------------------------------------------- arena
+
+  /** The arena queue or match and the last result; `undefined` until a status or a scoreboard arrived. */
+  arena(): ArenaState | undefined {
+    const slot = this.arenaSlot;
+    const last = slot ?? this.arenaLog;
+    if (last === undefined) return undefined;
+    const d = slot?.value ?? { slot: 0, status: 0 };
+    const since = Math.max(0, Date.now() - last.ts);
+    const left = (ms: number | undefined): number => Math.max(0, Math.ceil(((ms ?? 0) - since) / 1000));
+    const inMatch = d.status === 3;
+    const running = (d.elapsedMs ?? 0) + since - ARENA_PREPARATION_MS;
+    const phase: ArenaState["phase"] =
+      d.status === 1 ? "waiting" : d.status === 2 ? "invited" : !inMatch ? "none" : (d.closesInMs ?? 0) > 0 ? "ended" : running < 0 ? "preparing" : "in_progress";
+    return {
+      phase,
+      size: d.arenaType,
+      rated: d.rated,
+      map: d.map === undefined ? undefined : { id: d.map, name: d.mapName },
+      waitedSeconds: phase === "waiting" ? Math.floor(((d.waitedMs ?? 0) + since) / 1000) : undefined,
+      averageWaitSeconds: phase === "waiting" ? Math.round((d.averageWaitMs ?? 0) / 1000) : undefined,
+      inviteSecondsLeft: phase === "invited" ? left(d.inviteLeftMs) : undefined,
+      side: inMatch && d.arenaFaction !== undefined ? arenaSide(d.arenaFaction) : undefined,
+      startsInSeconds: phase === "preparing" ? Math.ceil(-running / 1000) : undefined,
+      elapsedSeconds: phase === "in_progress" ? Math.floor(running / 1000) : undefined,
+      closesInSeconds: phase === "ended" ? left(d.closesInMs) : undefined,
+      result: this.arenaResult(),
+      seq: last.seq,
+      ts: last.ts,
+    };
+  }
+
+  private arenaResult(): ArenaResult | undefined {
+    const log = this.arenaLog;
+    if (log === undefined) return undefined;
+    const scoreboard = log.value.players.map((p) => ({
+      guid: p.guid,
+      name: this.nameOf(p.guid),
+      side: arenaSide(p.arenaFaction),
+      you: this.isSelfGuid(p.guid),
+      killingBlows: p.killingBlows,
+      damage: p.damage,
+      healing: p.healing,
+    }));
+    const { winner } = log.value;
+    const won = winner === 0 || winner === 1 ? arenaSide(winner) : undefined;
+    return { winner: won, won: won !== undefined && scoreboard.some((p) => p.you && p.side === won), scoreboard, seq: log.seq, ts: log.ts };
+  }
+
+  /** The status behind `arena()`, whose own bytes the port and leave opcodes give back. */
+  arenaSlotData(): BattlefieldStatusData | undefined {
+    return this.arenaSlot?.value;
+  }
+
   // ----------------------------------------------------------------- bank
 
   /**
@@ -4060,6 +4136,7 @@ export class StateCache {
       group: this.group(),
       mailbox: this.mailbox(),
       auctionHouse: this.auctionHouse(),
+      arena: this.arena(),
       bank: this.bank(),
       buyback: this.buyback(),
       trade: this.tradeState,
@@ -4220,6 +4297,8 @@ export class StateCache {
           this.questExplored.clear();
           // A fresh login has no dialog open: an old session's offer is gone.
           this.resurrectOffer = undefined;
+          // The logout left any arena queue or match.
+          this.arenaSlot = undefined;
           this.self.casting = undefined;
           // Nor a channel, combo points, totems or a mirror bar: a logout
           // ends all four. The runes start over too: the login's self block
@@ -4917,6 +4996,19 @@ export class StateCache {
         this.auctionNotice(d.bid === 0 ? "expired" : "sold", d.auctionId, d.itemId, d.bid === 0 ? undefined : d.bid, event.seq, event.ts);
         return;
       }
+      case "SMSG_BATTLEFIELD_STATUS": {
+        const d = event.data as BattlefieldStatusData;
+        // A slot that empties says nothing of which queue it was; only an arena's is held.
+        if (d.status !== 0 && d.arena !== true) return;
+        if (d.status === 0 && this.arenaSlot === undefined) return;
+        this.arenaSlot = { value: d, seq: event.seq, ts: event.ts };
+        return;
+      }
+      case "MSG_PVP_LOG_DATA": {
+        const d = event.data as PvpLogData;
+        if (d.ended) this.arenaLog = { value: d, seq: event.seq, ts: event.ts };
+        return;
+      }
       case "SMSG_SHOW_BANK": {
         const d = event.data as ShowFrameData;
         this.bankGuid = { value: d.guid, seq: event.seq, ts: event.ts };
@@ -5436,6 +5528,9 @@ export class StateCache {
         // client sent. All the MSG_MOVE_* names share one payload.
         if (isMoveOpcode(event.opcode)) {
           const d = event.data as MoveUpdateData;
+          // The word for the onlookers. The server never sends a character its
+          // own; `MSG_MOVE_TELEPORT_ACK` is what moves ours.
+          if (event.opcode === "MSG_MOVE_TELEPORT" && this.isSelfGuid(d.guid)) return;
           if (this.self.guid !== undefined && d.guid === this.self.guid) {
             // Our own guid: `MSG_MOVE_TELEPORT_ACK`, the server's side of a
             // same-map teleport, carrying the arrival point (PROTOCOL.md; no
@@ -5517,7 +5612,7 @@ export class StateCache {
     const reactionOf = this.reactionReader();
     for (const obj of this.nearby.values()) {
       if (superseded.has(obj.guid)) continue;
-      const view = toUnitView(obj, from, this.creatures, this.gameObjects, now, reactionOf);
+      const view = toUnitView(obj, from, this.creatures, this.gameObjects, now, reactionOf, this.self.map?.value.instanceType === "arena");
       if (view === undefined) continue;
 
       if (!passesUnitFilter(view, obj, f)) continue;
@@ -5552,13 +5647,16 @@ export class StateCache {
    * The reaction reader one scan of the view shares: our own template row,
    * PvP flag, reputation pane and party read once, then each unit's row
    * against them (`unitReaction`). Our own pets and summons, and a party
-   * member's (or the member), are friendly whatever their rows say: the
-   * core's `GetReactionTo` answers those before it reads a template.
+   * member's (or the member), are friendly whatever their rows say, and any
+   * other player or player's unit is hostile where both sides carry the
+   * free-for-all bit: the core's `GetReactionTo` answers those, in that
+   * order, before it reads a template.
    */
   private reactionReader(): (obj: NearbyObject) => UnitReaction | undefined {
     const self = factionTemplateRowOf(this.self.fields);
     const me = this.self.guid;
     const contestedPvp = ((this.self.fields.get("playerFlags")?.value ?? 0) & PLAYER_FLAGS_CONTESTED_PVP) !== 0;
+    const freeForAll = isFreeForAll(this.selfPvpFlags);
     const party = new Set(this.groupState?.members.map((m) => m.guid) ?? []);
     const byFaction = new Map<number, ReputationEntry>();
     for (const row of this.reputationMap.values()) if (row.factionId !== undefined) byFaction.set(row.factionId, row);
@@ -5577,6 +5675,7 @@ export class StateCache {
       if (me !== undefined && owner === me) return "friendly";
       const playerControlled = ((obj.fields.get("unitFlags")?.value ?? 0) & UNIT_FLAG_PLAYER_CONTROLLED) !== 0;
       if (playerControlled && (party.has(obj.guid) || (owner !== undefined && party.has(owner)))) return "friendly";
+      if (freeForAll && playerControlled && isFreeForAll(obj.fields.get("pvpFlags")?.value)) return "hostile";
       const unit = factionTemplateRowOf(obj.fields);
       if (unit === undefined || self === undefined) return undefined;
       return unitReaction(unit, self, { contestedPvp, standing });
@@ -5647,7 +5746,7 @@ export class StateCache {
       if (predicate && !predicate(obj)) continue;
       // The answer is a `units()` row, so what `units()` leaves out — items
       // and containers, our own inventory — is never an answer here either.
-      const view = toUnitView(obj, from, this.creatures, this.gameObjects, now, reactionOf);
+      const view = toUnitView(obj, from, this.creatures, this.gameObjects, now, reactionOf, this.self.map?.value.instanceType === "arena");
       if (view === undefined) continue;
       if (criteria && !passesUnitFilter(view, obj, criteria)) continue;
       const d2 = (p.x - from.x) ** 2 + (p.y - from.y) ** 2 + (p.z - from.z) ** 2;
@@ -6017,6 +6116,12 @@ export class StateCache {
         ? this.questIdsInLog()
         : undefined;
     for (const [key, raw] of Object.entries(fields)) {
+      // Our own are read for `reaction` alone and kept off `self.fields`,
+      // which a model is served whole; `arena()` says the side.
+      if (target === this.self && (key === "pvpFlags" || key === "arenaFaction")) {
+        if (key === "pvpFlags" && typeof raw === "number") this.selfPvpFlags = raw;
+        continue;
+      }
       if (key === "targetGuid") {
         if (typeof raw === "string" && "targetGuid" in target) {
           target.targetGuid = { value: raw, seq, ts };
@@ -6348,6 +6453,7 @@ function toUnitView(
   gameObjects: ReadonlyMap<number, Observed<GameObjectInfo>>,
   now: number,
   reactionOf: (obj: NearbyObject) => UnitReaction | undefined,
+  inArena: boolean,
 ): UnitView | undefined {
   const type = obj.objectType?.value;
   if (type === "item" || type === "container") return undefined;
@@ -6359,6 +6465,8 @@ function toUnitView(
       ? Math.round(Math.hypot(point.x - from.x, point.y - from.y, point.z - from.z) * 100) / 100
       : undefined;
   const health = obj.fields.get("health")?.value;
+  // A ghost has 1 health: in an arena, where it stays in view, it is out of the fight all the same.
+  const ghost = inArena && type === "player" && ((obj.fields.get("playerFlags")?.value ?? 0) & PLAYER_FLAGS_GHOST) !== 0;
   const target = obj.targetGuid?.value;
   return {
     guid: obj.guid,
@@ -6368,7 +6476,7 @@ function toUnitView(
     level: obj.level?.value,
     health,
     maxHealth: obj.fields.get("maxHealth")?.value,
-    dead: type === "corpse" ? true : health === undefined ? undefined : health === 0,
+    dead: type === "corpse" || ghost ? true : health === undefined ? undefined : health === 0,
     distance,
     x: point?.x,
     y: point?.y,
@@ -6467,10 +6575,10 @@ function supersededCorpses(objects: Iterable<NearbyObject>): Set<GuidKey> {
  * `m_uint32Values[index]`) and a client starts every field at zero, so the
  * readings off these are known on a create block and unknown on a values
  * block. Only fields the module names and forwards when non-zero are listed;
- * `standState` and `shapeshiftForm` unpack `UNIT_FIELD_BYTES_1` / `_2`, so
+ * `standState`, `shapeshiftForm` and `pvpFlags` unpack `UNIT_FIELD_BYTES_1` / `_2`, so
  * they are absent only when every byte of the word is zero.
  */
-const CREATE_ZERO_UNIT_FIELDS = ["unitFlags", "dynamicFlags", "standState", "shapeshiftForm"] as const;
+const CREATE_ZERO_UNIT_FIELDS = ["unitFlags", "dynamicFlags", "standState", "shapeshiftForm", "pvpFlags"] as const;
 /** Our own `playerFlags` and rested XP. Rested XP is PRIVATE, so nobody else's create states it. */
 const CREATE_ZERO_SELF_FIELDS = ["playerFlags", "restedXp"] as const;
 

@@ -65,6 +65,15 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Added
 
+- **Arena skirmishes.** The raw allowlist takes `CMSG_BATTLEMASTER_JOIN_ARENA`,
+  `CMSG_BATTLEFIELD_PORT`, `CMSG_LEAVE_BATTLEFIELD` and
+  `CMSG_BATTLEFIELD_STATUS`, and the module serves the queue and match status,
+  the group's join verdict, the final scoreboard and the side's arrivals and
+  departures (module/PROTOCOL.md, the arena table). Units carry `pvpFlags`
+  and players `arenaFaction`. The SDK has `joinArena`, `acceptArena`,
+  `leaveArena` and `state.arena()`. Another player reads `hostile` where both
+  of you are marked free-for-all, whatever your factions, and in an arena a
+  player who released reads `dead`.
 - **What a client shows a crafter and an angler.** On the wire:
   `SMSG_CAST_FAILED` carries `missingItem`, `spellFocus`, `toolItems` and
   `toolCategories`; `SMSG_FISH_NOT_HOOKED` and `SMSG_FISH_ESCAPED` are
@@ -567,14 +576,14 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Changed
 
+- **Bun 1.4.5, from 1.4.4**, for its security fixes. No snippet tried reads
+  differently on it; `scripts/bun-diff.ts` prints what does between any two Bun
+  binaries.
 - **`lootCorpse` gathers a herb or a vein** with the character's own
   gathering spell, where it tried the Opening spells and never that one.
 - **A refused craft, gathering or cast of a line says why.** The hints name
   the missing reagents, tool or object, the skill a node takes, full bags, a
   node already taken, a bobber used too early and a bite missed.
-- **Bun 1.4.5, from 1.4.4**, for its security fixes. No snippet tried reads
-  differently on it; `scripts/bun-diff.ts` prints what does between any two Bun
-  binaries.
 - **A door's state is on its row, and the rest of the door answers follow
   it.** `state.units()` rows of a door or a button carry `open`, its
   `goState` as every client in range is sent it, so a model sees a door
@@ -861,6 +870,16 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Fixed
 
+- **Another unit's teleport is seen.** The module serves `MSG_MOVE_TELEPORT`,
+  which tells a client that a player or creature in view was moved within the
+  map (a blink, a port). Without it the unit stayed where it had been until its
+  next step, in `state.units()` and for every range check read from it.
+- **Nothing walks while the server holds the character.** A client told it may
+  not move (`SMSG_CLIENT_CONTROL_UPDATE` with `allowMove` 0 for its own
+  character: a fear, a confusion, the end of an arena match) takes no input
+  until it is told it may. The module went on walking. `move_to`, `face` and
+  `jump` are now refused with the new status and error `no_control`, and a
+  walk the loss of control interrupts ends with it.
 - **`lootCorpse` empties the window a spell or a bobber opened.** After a
   skinning it sent a second `CMSG_LOOT`, which closed the skinning's window,
   and answered `empty` while the leather arrived; on a landed fish or a
