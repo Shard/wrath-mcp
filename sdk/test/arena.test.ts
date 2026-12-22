@@ -115,6 +115,11 @@ describe("what a match changes for units()", () => {
     expect(read(replay([self(ROW), player(FOE, ROW)]), FOE).reaction).toBe("friendly");
   });
 
+  test("our own flags are read for reaction and add nothing to state.self.fields", () => {
+    const cache = replay([self({ ...ROW, pvpFlags: FFA, arenaFaction: 1 })]);
+    expect([cache.self.fields.has("pvpFlags"), cache.self.fields.has("arenaFaction")]).toEqual([false, false]);
+  });
+
   test("leaving the match clears the bit and the enemy reads friendly again", () => {
     const cache = replay([self({ ...ROW, pvpFlags: FFA }), player(FOE, { ...ROW, pvpFlags: FFA })]);
     cache.apply(toEvents([self({ pvpFlags: 0 })])[0]!);

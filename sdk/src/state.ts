@@ -2040,8 +2040,8 @@ const UNIT_FLAG_PLAYER_CONTROLLED = 0x0000_0008;
 /** `UNIT_BYTE2_FLAG_FFA_PVP`, a bit of `pvpFlags`: set on every player in an arena and in the open world's few free-for-all pits. */
 const PVP_FLAG_FREE_FOR_ALL = 0x04;
 
-function isFreeForAll(fields: ReadonlyMap<string, { readonly value: number }>): boolean {
-  return ((fields.get("pvpFlags")?.value ?? 0) & PVP_FLAG_FREE_FOR_ALL) !== 0;
+function isFreeForAll(pvpFlags: number | undefined): boolean {
+  return ((pvpFlags ?? 0) & PVP_FLAG_FREE_FOR_ALL) !== 0;
 }
 /** The ranks in order, Hated 0 .. Exalted 7, as the core numbers `ReputationRank`. */
 const REPUTATION_RANK_ORDER: readonly ReputationRank[] = [
@@ -2609,6 +2609,8 @@ export class StateCache {
   /** The last status of the arena queue slot; `status` 0 once it emptied. */
   private arenaSlot: Observed<BattlefieldStatusData> | undefined;
   private arenaLog: Observed<PvpLogData> | undefined;
+  /** Our own `pvpFlags` (`mergeFields`). */
+  private selfPvpFlags = 0;
   /** auction id -> the row last listed for it, at most `AUCTION_ROWS_KEPT`, the oldest listed dropped first. */
   private readonly auctionRows = new Map<number, AuctionRowData>();
 
@@ -5506,7 +5508,7 @@ export class StateCache {
     const self = factionTemplateRowOf(this.self.fields);
     const me = this.self.guid;
     const contestedPvp = ((this.self.fields.get("playerFlags")?.value ?? 0) & PLAYER_FLAGS_CONTESTED_PVP) !== 0;
-    const freeForAll = isFreeForAll(this.self.fields);
+    const freeForAll = isFreeForAll(this.selfPvpFlags);
     const party = new Set(this.groupState?.members.map((m) => m.guid) ?? []);
     const byFaction = new Map<number, ReputationEntry>();
     for (const row of this.reputationMap.values()) if (row.factionId !== undefined) byFaction.set(row.factionId, row);
@@ -5525,7 +5527,7 @@ export class StateCache {
       if (me !== undefined && owner === me) return "friendly";
       const playerControlled = ((obj.fields.get("unitFlags")?.value ?? 0) & UNIT_FLAG_PLAYER_CONTROLLED) !== 0;
       if (playerControlled && (party.has(obj.guid) || (owner !== undefined && party.has(owner)))) return "friendly";
-      if (freeForAll && playerControlled && isFreeForAll(obj.fields)) return "hostile";
+      if (freeForAll && playerControlled && isFreeForAll(obj.fields.get("pvpFlags")?.value)) return "hostile";
       const unit = factionTemplateRowOf(obj.fields);
       if (unit === undefined || self === undefined) return undefined;
       return unitReaction(unit, self, { contestedPvp, standing });
@@ -5966,6 +5968,12 @@ export class StateCache {
         ? this.questIdsInLog()
         : undefined;
     for (const [key, raw] of Object.entries(fields)) {
+      // Our own are read for `reaction` alone and kept off `self.fields`,
+      // which a model is served whole; `arena()` says the side.
+      if (target === this.self && (key === "pvpFlags" || key === "arenaFaction")) {
+        if (key === "pvpFlags" && typeof raw === "number") this.selfPvpFlags = raw;
+        continue;
+      }
       if (key === "targetGuid") {
         if (typeof raw === "string" && "targetGuid" in target) {
           target.targetGuid = { value: raw, seq, ts };
