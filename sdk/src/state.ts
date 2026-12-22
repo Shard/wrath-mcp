@@ -71,6 +71,11 @@ import {
   type GroupListData,
   type GroupMemberData,
   type GroupNameData,
+  type AuctionBidderNotificationData,
+  type AuctionHelloData,
+  type AuctionListData,
+  type AuctionOwnerNotificationData,
+  type AuctionRowData,
   type MailEntryData,
   type MailListResultData,
   type PartyCommandResultData,
@@ -138,9 +143,15 @@ import {
 export * from "./state-social";
 
 import {
+  auctionHouseName,
+  auctionMailOf,
+  auctionMailText,
   mailResultText,
   partyResultText,
   tradeStatusText,
+  type AuctionHouseState,
+  type AuctionNotice,
+  type AuctionRow,
   type BankContents,
   type GroupMember,
   type GroupState,
@@ -161,6 +172,11 @@ import {
 } from "./state-social";
 import { STREAM_GAP, type StreamEvent } from "./events";
 import { resolveName, type Resolution } from "./resolve";
+
+/** Listed auctions remembered for the checks a client makes before a bid. */
+const AUCTION_ROWS_KEPT = 500;
+/** Auction notices kept on `state.auctionHouse()`. */
+const AUCTION_NOTICES_KEPT = 20;
 
 /** `MOVEMENTFLAG_SWIMMING`: the swim flag on a movement packet's flags. */
 const MOVEFLAG_SWIMMING = 0x00200000;
@@ -2454,6 +2470,7 @@ export interface StateSnapshot {
   readonly pet: PetState | undefined;
   readonly group: GroupState | undefined;
   readonly mailbox: MailboxState | undefined;
+  readonly auctionHouse: AuctionHouseState | undefined;
   readonly bank: BankContents;
   readonly buyback: readonly BuybackItem[];
   readonly trade: TradeState | undefined;
@@ -2664,6 +2681,9 @@ export class StateCache {
   private readonly playerTexts = new Map<GuidKey, string>();
 
   private mailState: MailboxState | undefined;
+  private auctionState: AuctionHouseState | undefined;
+  /** auction id -> the row last listed for it, at most `AUCTION_ROWS_KEPT`, the oldest listed dropped first. */
+  private readonly auctionRows = new Map<number, AuctionRowData>();
 
   /** The banker the bank frame was last opened at. */
   private bankGuid: { readonly value: GuidKey; readonly seq: number; readonly ts: number } | undefined;
@@ -3590,12 +3610,68 @@ export class StateCache {
   mailbox(): MailboxState | undefined {
     const m = this.mailState;
     if (m === undefined) return undefined;
-    const mails = m.mails.map((mail) => ({
-      ...mail,
-      senderName: mail.senderGuid === undefined ? undefined : this.names.get(mail.senderGuid)?.value,
-      items: mail.items.map((it) => ({ ...it, name: this.items.get(it.itemId)?.value.name })),
-    }));
+    const mails = m.mails.map((mail) => {
+      const auction = auctionMailOf(mail);
+      return {
+        ...mail,
+        senderName: mail.senderGuid === undefined ? (auction === undefined ? undefined : "Auction House") : this.names.get(mail.senderGuid)?.value,
+        items: mail.items.map((it) => ({ ...it, name: this.items.get(it.itemId)?.value.name })),
+        ...(auction === undefined ? {} : { ...auctionMailText(auction, this.items.get(auction.itemId)?.value.name), auction }),
+      };
+    });
     return { ...m, mails };
+  }
+
+  // -------------------------------------------------------------- auction
+
+  /**
+   * The auction house: where it was last opened, which house, and the outbid,
+   * won, sold and expired notices received. `undefined` until any auction
+   * packet. The rows of a list are the calls' own answer, not held here.
+   */
+  auctionHouse(): AuctionHouseState | undefined {
+    const a = this.auctionState;
+    if (a === undefined) return undefined;
+    return { ...a, notices: a.notices.map((n) => ({ ...n, name: this.items.get(n.itemId)?.value.name })) };
+  }
+
+  /** One listed auction as the calls answer it, with the names known now. */
+  auctionRowOf(d: AuctionRowData): AuctionRow {
+    const info = this.items.get(d.itemId)?.value;
+    const enchants = (d.enchants ?? []).flatMap((e) => (e.text === undefined ? [] : [e.text]));
+    return {
+      auctionId: d.auctionId,
+      itemId: d.itemId,
+      name: info === undefined ? undefined : d.suffixName === undefined ? info.name : `${info.name} ${d.suffixName}`,
+      count: d.count,
+      quality: info?.quality,
+      requiredLevel: info?.requiredLevel,
+      bid: d.bid === 0 ? undefined : d.bid,
+      minBid: d.bid === 0 ? d.startBid : d.bid + d.minIncrement,
+      buyout: d.buyout === 0 ? undefined : d.buyout,
+      minutesLeft: Math.floor(d.timeLeftMs / 60_000),
+      sellerGuid: d.ownerGuid,
+      sellerName: this.nameOf(d.ownerGuid),
+      mine: d.ownerGuid === this.self.guid,
+      winning: d.bidderGuid === this.self.guid,
+      ...(enchants.length === 0 ? {} : { enchants }),
+    };
+  }
+
+  /** The row last listed for an auction, or undefined: what a client checks a bid against before it sends it. */
+  auctionListed(auctionId: number): AuctionRow | undefined {
+    const d = this.auctionRows.get(auctionId);
+    return d === undefined ? undefined : this.auctionRowOf(d);
+  }
+
+  private auctionPatch(patch: Partial<AuctionHouseState>, seq: number, ts: number): void {
+    const prev: AuctionHouseState = this.auctionState ?? { guid: undefined, house: undefined, depositPercent: undefined, cutPercent: undefined, notices: [], seq, ts };
+    this.auctionState = { ...prev, ...patch, seq, ts };
+  }
+
+  private auctionNotice(kind: AuctionNotice["kind"], auctionId: number, itemId: number, bid: number | undefined, seq: number, ts: number): void {
+    const notices = [...(this.auctionState?.notices ?? []), { kind, auctionId, itemId, name: undefined, bid, seq, ts }];
+    this.auctionPatch({ notices: notices.slice(-AUCTION_NOTICES_KEPT) }, seq, ts);
   }
 
   // ----------------------------------------------------------------- bank
@@ -3983,6 +4059,7 @@ export class StateCache {
       pet: this.pet(),
       group: this.group(),
       mailbox: this.mailbox(),
+      auctionHouse: this.auctionHouse(),
       bank: this.bank(),
       buyback: this.buyback(),
       trade: this.tradeState,
@@ -4808,6 +4885,36 @@ export class StateCache {
           event.seq,
           event.ts,
         );
+        return;
+      }
+      case "MSG_AUCTION_HELLO": {
+        const d = event.data as AuctionHelloData;
+        this.auctionPatch({ guid: d.guid, house: auctionHouseName(d.houseId), depositPercent: d.depositPercent, cutPercent: d.cutPercent }, event.seq, event.ts);
+        return;
+      }
+      case "SMSG_AUCTION_LIST_RESULT":
+      case "SMSG_AUCTION_OWNER_LIST_RESULT":
+      case "SMSG_AUCTION_BIDDER_LIST_RESULT": {
+        for (const row of (event.data as AuctionListData).auctions) {
+          this.auctionRows.delete(row.auctionId);
+          this.auctionRows.set(row.auctionId, row);
+        }
+        for (const id of this.auctionRows.keys()) {
+          if (this.auctionRows.size <= AUCTION_ROWS_KEPT) break;
+          this.auctionRows.delete(id);
+        }
+        return;
+      }
+      case "SMSG_AUCTION_BIDDER_NOTIFICATION": {
+        // Won names this character and carries no bid; outbid names the new bidder.
+        const d = event.data as AuctionBidderNotificationData;
+        const won = d.bid === 0;
+        this.auctionNotice(won ? "won" : "outbid", d.auctionId, d.itemId, won ? undefined : d.bid, event.seq, event.ts);
+        return;
+      }
+      case "SMSG_AUCTION_OWNER_NOTIFICATION": {
+        const d = event.data as AuctionOwnerNotificationData;
+        this.auctionNotice(d.bid === 0 ? "expired" : "sold", d.auctionId, d.itemId, d.bid === 0 ? undefined : d.bid, event.seq, event.ts);
         return;
       }
       case "SMSG_SHOW_BANK": {

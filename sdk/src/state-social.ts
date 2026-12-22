@@ -204,7 +204,7 @@ export interface MailItem {
 /** One mail of the inbox as the mailbox listed it. */
 export interface MailEntry {
   readonly mailId: number;
-  /** 0 a player, 2 a creature, 3 a gameobject, 4 an auction, 5 the calendar. */
+  /** 0 a player, 2 the auction house, 3 a creature, 4 a gameobject, 5 the calendar. */
   readonly type: number;
   readonly senderGuid: GuidKey | undefined;
   /** The sender's name, when a name query has answered for the guid. */
@@ -217,6 +217,78 @@ export interface MailEntry {
   readonly read: boolean;
   readonly daysLeft: number;
   readonly items: readonly MailItem[];
+  /** On a mail from the auction house: the sale it is about. `subject` and `body` are its wording. */
+  readonly auction?: AuctionMail;
+}
+
+/** What an auction house mail is about: `auctionMailOf` reads it off the codes the server sends as subject and body. */
+export interface AuctionMail {
+  readonly kind: "outbid" | "won" | "sold" | "expired" | "bidder_refund" | "cancelled" | "sale_pending";
+  readonly auctionId: number;
+  readonly itemId: number;
+  readonly count: number;
+  /** Copper: the winning or returned bid (0 when nothing was bid), the buyout asked, the deposit, the house's cut. */
+  readonly bid: number;
+  readonly buyout: number;
+  readonly deposit: number;
+  readonly cut: number;
+  /** On a pending sale: how long after the sale its money is delivered, in ms. */
+  readonly moneyDelayMs?: number;
+}
+
+const AUCTION_MAIL_KINDS = ["outbid", "won", "sold", "expired", "bidder_refund", "cancelled", "sale_pending"] as const;
+/** `MAIL_AUCTION`. */
+const MAIL_TYPE_AUCTION = 2;
+
+/**
+ * An auction house mail's codes, as a client reads them: subject
+ * `item:0:answer:auction:count`, body `guid:bid:buyout:deposit:cut:delay:eta`
+ * (the guid the other player's, in hex; it is not served). `undefined` for
+ * any other mail.
+ */
+export function auctionMailOf(mail: { readonly type: number; readonly subject: string; readonly body: string }): AuctionMail | undefined {
+  if (mail.type !== MAIL_TYPE_AUCTION) return undefined;
+  const subject = mail.subject.split(":").map(Number);
+  const body = mail.body.split(":").slice(1).map(Number);
+  const [itemId, , answer, auctionId, count] = subject;
+  const [bid, buyout, deposit, cut, delay] = body;
+  const kind = AUCTION_MAIL_KINDS[answer ?? -1];
+  if (kind === undefined || [itemId, auctionId, count, bid, buyout, deposit, cut, delay].some((n) => n === undefined || !Number.isFinite(n))) return undefined;
+  return {
+    kind,
+    auctionId: auctionId!,
+    itemId: itemId!,
+    count: count!,
+    bid: bid!,
+    buyout: buyout!,
+    deposit: deposit!,
+    cut: cut!,
+    ...(kind === "sale_pending" ? { moneyDelayMs: delay! * 1000 } : {}),
+  };
+}
+
+/** The subject and body an auction house mail reads as, in place of its codes. */
+export function auctionMailText(a: AuctionMail, itemName: string | undefined): { subject: string; body: string } {
+  const item = `${itemName ?? `item ${a.itemId}`}${a.count > 1 ? ` x${a.count}` : ""}`;
+  switch (a.kind) {
+    case "outbid":
+      return { subject: `Outbid on ${item}`, body: `Someone outbid you. Your bid of ${a.bid} copper is returned in this mail.` };
+    case "won":
+      return { subject: `Auction won: ${item}`, body: `You paid ${a.bid} copper. The item is in this mail.` };
+    case "sold":
+      return { subject: `Auction successful: ${item}`, body: `Sold for ${a.bid} copper. This mail holds that plus the deposit of ${a.deposit} less the house's cut of ${a.cut}.` };
+    case "expired":
+      return { subject: `Auction expired: ${item}`, body: "Nobody bought it. The item is in this mail; the deposit is not returned." };
+    case "bidder_refund":
+      return { subject: `Auction cancelled: ${item}`, body: `The seller cancelled it. Your bid of ${a.bid} copper is returned in this mail.` };
+    case "cancelled":
+      return { subject: `Auction cancelled: ${item}`, body: "You cancelled it. The item is in this mail; the deposit is not returned." };
+    case "sale_pending":
+      return {
+        subject: `Sale pending: ${item}`,
+        body: `Sold for ${a.bid} copper. This mail holds no money: ${a.bid + a.deposit - a.cut} copper (the price plus the deposit of ${a.deposit} less the house's cut of ${a.cut}) comes in a second mail ${Math.round((a.moneyDelayMs ?? 0) / 60_000)} minutes after the sale.`,
+      };
+  }
 }
 
 /**
@@ -242,6 +314,94 @@ export interface MailboxState {
   readonly ts: number;
 }
 
+
+// --------------------------------------------------------------- auction
+
+/**
+ * One auction as a search or an own list shows it. Prices are copper for the
+ * whole stack. `minBid` is the least the next bid may be: the starting price,
+ * or the current bid plus the house's raise.
+ */
+export interface AuctionRow {
+  readonly auctionId: number;
+  readonly itemId: number;
+  /** The item's name with its random suffix ("of the Bear"), once the item query has answered. */
+  readonly name: string | undefined;
+  readonly count: number;
+  readonly quality: number | undefined;
+  readonly requiredLevel: number | undefined;
+  /** The current bid; undefined when nobody has bid. */
+  readonly bid: number | undefined;
+  readonly minBid: number;
+  /** Undefined when the seller set none. */
+  readonly buyout: number | undefined;
+  readonly minutesLeft: number;
+  readonly sellerGuid: GuidKey;
+  readonly sellerName: string | undefined;
+  /** Your own auction. */
+  readonly mine: boolean;
+  /** The current bid is yours. */
+  readonly winning: boolean;
+  /** The enchantments on this copy, when it has any. */
+  readonly enchants?: readonly string[];
+}
+
+/** What the house told this character while online: `outbid` and `won` as a bidder, `sold` and `expired` as a seller. `bid` is the new bid or the sale price. */
+export interface AuctionNotice {
+  readonly kind: "outbid" | "won" | "sold" | "expired";
+  readonly auctionId: number;
+  readonly itemId: number;
+  readonly name: string | undefined;
+  readonly bid: number | undefined;
+  readonly seq: number;
+  readonly ts: number;
+}
+
+/**
+ * The auction house: the auctioneer it was last opened at, which house that
+ * is, and the notices received (newest last, the last 20). `undefined` until
+ * any auction packet. Listed rows are not held here: the calls return them.
+ */
+export interface AuctionHouseState {
+  readonly guid: GuidKey | undefined;
+  /** Whose house: auctioneers of one house list the same auctions. */
+  readonly house: "alliance" | "horde" | "neutral" | undefined;
+  readonly depositPercent: number | undefined;
+  readonly cutPercent: number | undefined;
+  readonly notices: readonly AuctionNotice[];
+  readonly seq: number;
+  readonly ts: number;
+}
+
+/** `AuctionHouseId`. */
+export function auctionHouseName(houseId: number): "alliance" | "horde" | "neutral" | undefined {
+  return houseId === 2 ? "alliance" : houseId === 6 ? "horde" : houseId === 7 ? "neutral" : undefined;
+}
+
+const AUCTION_ERROR_TEXT: Readonly<Record<number, string>> = {
+  0: "ok",
+  1: "inventory problem",
+  2: "internal auction error",
+  3: "not enough money",
+  4: "the item or auction was not found",
+  5: "there is already a higher bid",
+  7: "the bid is under the minimum raise",
+  10: "you cannot bid on your own auction, nor on one of another character of your account",
+  13: "this account may not use the auction house",
+};
+
+/** The client's text for a `SMSG_AUCTION_COMMAND_RESULT` error code. */
+export function auctionErrorText(error: number): string {
+  return AUCTION_ERROR_TEXT[error] ?? `auction error ${error}`;
+}
+
+/**
+ * The deposit a client's sell tab shows for a stack: the vendor price of the
+ * stack at three times the house's percentage per 12 hours, at least 1 silver.
+ */
+export function auctionDeposit(sellPrice: number, count: number, hours: number, depositPercent: number): number {
+  return Math.max(100, Math.floor((sellPrice * count * depositPercent * 3 * (hours / 12)) / 100));
+}
 
 // ----------------------------------------------------------------- bank
 

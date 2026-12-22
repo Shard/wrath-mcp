@@ -269,6 +269,13 @@ describe("event frames", () => {
       "SMSG_RECEIVED_MAIL",
       "SMSG_SEND_MAIL_RESULT",
       "SMSG_MAIL_LIST_RESULT",
+      "MSG_AUCTION_HELLO",
+      "SMSG_AUCTION_COMMAND_RESULT",
+      "SMSG_AUCTION_LIST_RESULT",
+      "SMSG_AUCTION_OWNER_LIST_RESULT",
+      "SMSG_AUCTION_BIDDER_LIST_RESULT",
+      "SMSG_AUCTION_BIDDER_NOTIFICATION",
+      "SMSG_AUCTION_OWNER_NOTIFICATION",
       "SMSG_SHOW_BANK",
       "SMSG_BUY_BANK_SLOT_RESULT",
       "SMSG_TRADE_STATUS",
@@ -298,9 +305,9 @@ describe("event frames", () => {
     expect(isKnownOpcode("SMSG_MESSAGECHAT")).toBe(true);
     expect(isKnownOpcode("SMSG_UPDATE_OBJECT")).toBe(true);
     // An opcode outside the whitelist stays unknown (and still streams, as
-    // `UnknownEvent`). SMSG_TRAINER_LIST and then SMSG_TRADE_STATUS stood here; both are whitelisted
-    // now, so the negative case moved to one the module does not serve.
-    expect(isKnownOpcode("SMSG_AUCTION_LIST_RESULT")).toBe(false);
+    // `UnknownEvent`). The opcode here is one the module does not serve; when it
+    // comes to, the negative case moves to another.
+    expect(isKnownOpcode("SMSG_GUILD_ROSTER")).toBe(false);
   });
 
   test("every observed MSG_MOVE_* name shares the one movement payload", () => {

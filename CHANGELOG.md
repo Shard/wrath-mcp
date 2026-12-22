@@ -65,6 +65,27 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Added
 
+- **What a client shows a crafter and an angler.** On the wire:
+  `SMSG_CAST_FAILED` carries `missingItem`, `spellFocus`, `toolItems` and
+  `toolCategories`; `SMSG_FISH_NOT_HOOKED` and `SMSG_FISH_ESCAPED` are
+  served; trainer rows carry `name`; spellbook rows carry a recipe's
+  reagents, tools, focus, product and colour thresholds; and
+  `SMSG_GAMEOBJECT_QUERY_RESPONSE` carries `lockSkills`. In the SDK:
+  `recipe` on `state.spells()` rows, `requiresSkill` and `hooked` on
+  `state.units()` rows, and `learned` on `buySpell`'s result.
+- **The auction house.** The raw allowlist takes `MSG_AUCTION_HELLO`, the
+  three auction lists, `CMSG_AUCTION_SELL_ITEM`, `_PLACE_BID` and
+  `_REMOVE_ITEM`, and the module serves every answer and notice a client
+  gets (module/PROTOCOL.md, the auction table; at most 200 rows a list). The
+  SDK has `openAuctionHouse`, `searchAuctions` (the client's filters, 50 rows
+  a page), `myAuctions`, `myBids`, `postAuction`, `bidAuction`,
+  `buyoutAuction` and `cancelAuction`, and `state.auctionHouse()` with the
+  outbid, won, sold and expired notices. The server drops most bad bids
+  without a word, so a call checks what a client can see first and otherwise
+  answers `no_answer` with what the silence can mean. An auction house mail
+  reads as a sentence where it showed the server's codes, with
+  `auction: { kind, bid, deposit, cut, … }` beside it. The session record's
+  free-text scrub covers the hex guid such a mail's body starts with.
 - **A creature's health in view, recorded (`events` `health`).** Each
   creature of rank 1 or above that the session's client has in view gets a
   row, by guid and entry, at each change of its health in whole percent:
@@ -546,6 +567,11 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Changed
 
+- **`lootCorpse` gathers a herb or a vein** with the character's own
+  gathering spell, where it tried the Opening spells and never that one.
+- **A refused craft, gathering or cast of a line says why.** The hints name
+  the missing reagents, tool or object, the skill a node takes, full bags, a
+  node already taken, a bobber used too early and a bite missed.
 - **A door's state is on its row, and the rest of the door answers follow
   it.** `state.units()` rows of a door or a button carry `open`, its
   `goState` as every client in range is sent it, so a model sees a door
@@ -832,6 +858,10 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Fixed
 
+- **`lootCorpse` empties the window a spell or a bobber opened.** After a
+  skinning it sent a second `CMSG_LOOT`, which closed the skinning's window,
+  and answered `empty` while the leather arrived; on a landed fish or a
+  disenchanted item it timed out.
 - A move walks round a door-type object standing in the open instead of
   being refused at it. The door test refused any route a shut
   `GAMEOBJECT_TYPE_DOOR` model stood across, and not every such object is
