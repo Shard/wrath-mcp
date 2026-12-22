@@ -873,6 +873,13 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Fixed
 
+- **A move re-sent while walking keeps the ground already covered.** A
+  `move_to` that superseded a running one planned and started from the
+  server's last heartbeat of the character, up to 500ms behind the stop just
+  sent: re-sent every 100 to 350ms it hardly left the spot, and every 600ms
+  it lost a seventh of the way. It now starts where the character is, with
+  the walk's clock going on, so any rate covers what a single move does and
+  never more. The audit log says which point was used (`move_supersede`).
 - **Another unit's teleport is seen.** The module serves `MSG_MOVE_TELEPORT`,
   which tells a client that a player or creature in view was moved within the
   map (a blink, a port). Without it the unit stayed where it had been until its

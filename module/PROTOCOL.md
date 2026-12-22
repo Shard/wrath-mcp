@@ -824,7 +824,14 @@ The outcome arrives as a `WB_MOVE_RESULT` event carrying the same `moveId`
 supersedes it: the old move ends with status `superseded` (the module sends the
 `MSG_MOVE_STOP` a redirected client would, so a new request that fails at
 planning never leaves the server believing the character is still running),
-then the new path starts from wherever the character is. A request that fails
+then the new path starts where that stop put the character, which is the
+walker's own point rather than the server's last heartbeat of it, and the
+walk's clock goes on: a move re-sent at any rate covers what a single one
+would, at the same speed and no more. The start is the server's position
+instead when something other than the walk has moved the character since its
+last packet (a charge, a moving deck), and mid-fall off a forced ledge, whose
+edge is where the server has it. A refused request's `pos` is that same
+point. A request that fails
 before anything moves (`too_far` and the planning causes below) likewise sends
 a stop if the server still holds the character as moving.
 
@@ -3241,6 +3248,9 @@ edge heartbeat and the `MSG_MOVE_FALL_LAND` of a forced one, or the
 transition, with the mesh's z there, `meshZ`, beside the body's in `pos`, and
 the `collisionHeight` the threshold came from), so the packet
 sequence the "client" sent is fully reconstructable from the audit log.
+A superseding move logs `op: "move_supersede"` with the old `moveId`, `from`
+(`walker`, or `server` for the two exceptions above), `serverPos` and `pos`,
+the point it stopped at and starts from.
 A move whose start the mesh does not cover logs `op: "move_start_snap"` with
 `from` (the true position), `to` (the nearest mesh point) and `distance`.
 A move planned from the water surface over its start (the start's own

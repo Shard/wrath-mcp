@@ -2418,6 +2418,7 @@ namespace WrathBench
         *p << mover->GetPackGUID();
         AppendMovementInfo(*p, s, mover, moveFlags, x, y, z, o, transport, fall);
         s.ws->QueuePacket(p);
+        s.move.sent.Note(x, y, z);
         s.move.sentO = o;
         s.move.sentPitch = s.move.pitch;
     }
@@ -2535,7 +2536,10 @@ namespace WrathBench
         if (unit->GetVehicle())
             AppendUnitMovementInfo(p, s, unit);
         else
+        {
             AppendMovementInfo(p, s, unit, moveFlags, x, y, z, o, transport, fall);
+            s.move.sent.Note(x, y, z);
+        }
     }
 
     // Swimming, as the server judges it and a client does it. Every number
@@ -2723,7 +2727,7 @@ namespace WrathBench
     // the swim when it is clear; otherwise the mesh's answer in `out`
     // stands. True when the swim was tried, for the move_swim audit row (leg
     // `across`). The character's own walk only.
-    bool Manager::SwimAcross(Unit* mover, float x, float y, float z, PathResolve& out, Json::Writer& a)
+    bool Manager::SwimAcross(Unit* mover, WbVec const& start, float x, float y, float z, PathResolve& out, Json::Writer& a)
     {
         bool const refused = out.status && !out.hasDoor && !out.swim
             && (std::strcmp(out.status, "path_incomplete") == 0 || std::strcmp(out.status, "target_off_mesh") == 0);
@@ -2731,7 +2735,6 @@ namespace WrathBench
         if (!refused && !endMoved)
             return false;
         float const height = mover->GetCollisionHeight();
-        WbVec const start{ mover->GetPositionX(), mover->GetPositionY(), mover->GetPositionZ() };
         Swim::Liquid const atStart = LiquidAt(mover, start.x, start.y, start.z);
         Swim::Liquid const atTarget = LiquidAt(mover, x, y, z);
         Swim::Facts f;
@@ -2895,11 +2898,10 @@ namespace WrathBench
         WbVec reached{};
     };
 
-    static FlightPlan PlanFlight(Unit* mover, float x, float y, float z, std::vector<WbVec>& points)
+    static FlightPlan PlanFlight(Unit* mover, WbVec const& from, float x, float y, float z, std::vector<WbVec>& points)
     {
         FlightPlan plan;
         Map* map = mover->GetMap();
-        WbVec const from{mover->GetPositionX(), mover->GetPositionY(), mover->GetPositionZ()};
         WbVec const to{x, y, z};
         points.clear();
         points.push_back(from);
@@ -3403,13 +3405,13 @@ namespace WrathBench
             spent);
     }
 
-    // The polygon a move from where the character stands paths from: the one
-    // under it, else the start snap's (ResolvePathAt). Zero when neither is.
-    static dtPolyRef MoverStartPoly(Unit* mover, dtNavMeshQuery const* query)
+    // The polygon a move from `start` paths from: the one under it, else the
+    // start snap's (ResolvePathAt). Zero when neither is.
+    static dtPolyRef MoverStartPoly(Unit* mover, WbVec const& start, dtNavMeshQuery const* query)
     {
         ExcludePolysFilter const base;
         float dist = 0.0f;
-        float here[3] = { mover->GetPositionY(), mover->GetPositionZ(), mover->GetPositionX() };
+        float here[3] = { start.y, start.z, start.x };
         dtPolyRef ref = CorePolyAt(query, base, here, &dist);
         if (ref && dist <= REPLAN_FAR_FROM_POLY)
             return ref;
@@ -3421,11 +3423,11 @@ namespace WrathBench
     }
 
     // The walkable mesh nearest (x, y, z) within `radius` that a move from
-    // the character's position can reach (WbNav::NearestReachable): the
+    // `start` can reach (WbNav::NearestReachable): the
     // nearest polygon of a closed island the start is not on is no answer,
     // since no route gets there (by the Deadmines entrance the nearest
     // polygon to a guessed point was a 7-polygon island under the hill).
-    static bool NearestReachablePoint(Unit* mover, float x, float y, float z, float radius, WbVec& out)
+    static bool NearestReachablePoint(Unit* mover, WbVec const& start, float x, float y, float z, float radius, WbVec& out)
     {
         auto& mmap = mover->GetMap()->GetMapCollisionData().GetMMapData();
         dtNavMesh const* navMesh = mmap.GetNavMesh();
@@ -3436,7 +3438,7 @@ namespace WrathBench
         float extents[3] = { radius, 50.0f, radius };
         float closest[3] = { 0.0f, 0.0f, 0.0f };
         dtPolyRef ref = 0;
-        if (!WbNav::NearestReachable(navMesh, query, MoverStartPoly(mover, query), point, extents, &ref, closest))
+        if (!WbNav::NearestReachable(navMesh, query, MoverStartPoly(mover, start, query), point, extents, &ref, closest))
             return false;
         out = { closest[2], closest[0], closest[1] };
         return true;
@@ -3457,7 +3459,7 @@ namespace WrathBench
     // how many levels there are, with the level in `only` when there is one.
     static constexpr float MESH_COLUMN_HALF = 50.0f;
     static constexpr float MESH_LEVEL_MERGE = 2.0f;
-    static size_t MeshLevelsAt(Unit* mover, float x, float y, float z, float* only)
+    static size_t MeshLevelsAt(Unit* mover, WbVec const& start, float x, float y, float z, float* only)
     {
         auto& mmap = mover->GetMap()->GetMapCollisionData().GetMMapData();
         dtNavMesh const* navMesh = mmap.GetNavMesh();
@@ -3471,7 +3473,7 @@ namespace WrathBench
         int n = 0;
         if (dtStatusFailed(query->queryPolygons(center, half, &base, polys, &n, 64)))
             return 0;
-        dtPolyRef const startRef = MoverStartPoly(mover, query);
+        dtPolyRef const startRef = MoverStartPoly(mover, start, query);
         std::vector<float> levels;
         for (int i = 0; i < n; ++i)
         {
@@ -3547,14 +3549,15 @@ namespace WrathBench
     // missing tile inside NORMAL|NOT_USING_PATH; the endpoint check is 2D so
     // that a stale z in the request is the mesh's problem (meshZ), not the
     // agent's.
-    Manager::PathResolve Manager::ResolvePathAt(Unit* mover, float x, float y, float z, float reqZ, bool force,
+    Manager::PathResolve Manager::ResolvePathAt(Unit* mover, WbVec const& start, float x, float y, float z, float reqZ, bool force,
         WbVec const* from)
     {
         PathResolve r;
-        // Where the route starts: the mover's own position, or `from` (the
+        // Where the route starts: the body's own point, or `from` (the
         // surface over a body under water, ResolveWater), which every read of
         // the start below takes instead.
-        WbVec const origin = from ? *from : WbVec{ mover->GetPositionX(), mover->GetPositionY(), mover->GetPositionZ() };
+        WbVec const origin = from ? *from : start;
+        r.start = start;
         if (from)
         {
             r.hasFrom = true;
@@ -3897,8 +3900,7 @@ namespace WrathBench
         if (r.hasStartLevel && !r.points.empty())
             r.points.front() = { r.levelFromX, r.levelFromY, r.levelFromZ };
         if (r.hasSnap)
-            r.points.insert(r.points.begin(), r.hasFrom ? r.from
-                : WbVec{ mover->GetPositionX(), mover->GetPositionY(), mover->GetPositionZ() });
+            r.points.insert(r.points.begin(), r.hasFrom ? r.from : r.start);
         // Points in water deep enough to swim are judged and walked at its
         // surface (OntoWater); the end's z as the core settled it is still
         // what meshZ compares with the request, below.
@@ -4024,6 +4026,7 @@ namespace WrathBench
             rp.rounds = round;
             rp.excluded = uint32(excluded.size());
             PathResolve cand;
+            cand.start = r.start;
             cand.hasSnap = r.hasSnap;
             cand.snapX = r.snapX; cand.snapY = r.snapY; cand.snapZ = r.snapZ;
             cand.hasStartLevel = r.hasStartLevel;
@@ -4514,6 +4517,7 @@ namespace WrathBench
         // leg, the endpoint lift, the guard), with the start's record carried
         // over as ReplanSteep carries it.
         PathResolve cand;
+        cand.start = r.start;
         cand.hasSnap = r.hasSnap;
         cand.snapX = r.snapX; cand.snapY = r.snapY; cand.snapZ = r.snapZ;
         cand.hasStartLevel = r.hasStartLevel;
@@ -4580,7 +4584,7 @@ namespace WrathBench
     // between. A target the mesh rejects at every one of those heights is
     // still `target_off_mesh`; `meshZ` is always relative to the z the agent
     // asked for.
-    Manager::PathResolve Manager::ResolvePath(Unit* mover, float x, float y, float z, bool unitTarget, bool* usedGroundZ, float* groundZOut, bool force, bool* usedMeshZ,
+    Manager::PathResolve Manager::ResolvePath(Unit* mover, WbVec const& start, float x, float y, float z, bool unitTarget, bool* usedGroundZ, float* groundZOut, bool force, bool* usedMeshZ,
         WbVec const* from)
     {
         if (usedGroundZ) *usedGroundZ = false;
@@ -4598,7 +4602,7 @@ namespace WrathBench
             {
                 r.nearestSearched = true;
                 WbVec near;
-                if (NearestReachablePoint(mover, x, y, haveGround ? groundZ : z, TARGET_NEAREST_RADIUS, near))
+                if (NearestReachablePoint(mover, start, x, y, haveGround ? groundZ : z, TARGET_NEAREST_RADIUS, near))
                 {
                     r.hasNearest = true;
                     r.nearestX = near.x; r.nearestY = near.y; r.nearestZ = near.z;
@@ -4624,10 +4628,10 @@ namespace WrathBench
             if (!isTargetOffMesh(r) || restsOnGround)
                 return withNearest(r);
             float level = 0.0f;
-            if (MeshLevelsAt(mover, x, y, z, &level) != 1 || level <= z + 0.5f
+            if (MeshLevelsAt(mover, start, x, y, z, &level) != 1 || level <= z + 0.5f
                 || (haveGround && std::fabs(level - groundZ) <= 0.5f))
                 return withNearest(r);
-            PathResolve r3 = ResolvePathAt(mover, x, y, level, z, force, from);
+            PathResolve r3 = ResolvePathAt(mover, start, x, y, level, z, force, from);
             if (isTargetOffMesh(r3))
                 return withNearest(r);
             if (usedMeshZ) *usedMeshZ = true;
@@ -4637,7 +4641,7 @@ namespace WrathBench
 
         if (unitTarget && haveGround)
         {
-            PathResolve r = ResolvePathAt(mover, x, y, groundZ, z, force, from);
+            PathResolve r = ResolvePathAt(mover, start, x, y, groundZ, z, force, from);
             if (!r.status)
             {
                 if (usedGroundZ) *usedGroundZ = true;
@@ -4646,7 +4650,7 @@ namespace WrathBench
             // The ground reading is a planning hint for the unit's z, not a
             // verdict over it: when the mesh refuses the route to the ground
             // it read and routes the z asked for, the walk is that route.
-            PathResolve atZ = ResolvePathAt(mover, x, y, z, z, force, from);
+            PathResolve atZ = ResolvePathAt(mover, start, x, y, z, z, force, from);
             if (!atZ.status)
             {
                 if (groundZOut) *groundZOut = z;
@@ -4659,10 +4663,10 @@ namespace WrathBench
             }
             return meshLevel(std::move(atZ));
         }
-        PathResolve r = ResolvePathAt(mover, x, y, z, z, force, from);
+        PathResolve r = ResolvePathAt(mover, start, x, y, z, z, force, from);
         if (isTargetOffMesh(r) && haveGround)
         {
-            PathResolve r2 = ResolvePathAt(mover, x, y, groundZ, z, force, from);
+            PathResolve r2 = ResolvePathAt(mover, start, x, y, groundZ, z, force, from);
             if (!isTargetOffMesh(r2))
             {
                 if (usedGroundZ) *usedGroundZ = true;
@@ -4701,10 +4705,9 @@ namespace WrathBench
     // The audit names the leg that failed. Nothing moves on a refusal. Only
     // the character's own walk (the caller's to ensure): a vehicle or a
     // possessed unit walks or flies by its own flags. World thread.
-    bool Manager::ResolveWater(Unit* mover, float x, float y, float z, bool force, PathResolve& out, Json::Writer& a)
+    bool Manager::ResolveWater(Unit* mover, WbVec const& start, float x, float y, float z, bool force, PathResolve& out, Json::Writer& a)
     {
         float const height = mover->GetCollisionHeight();
-        WbVec const start{ mover->GetPositionX(), mover->GetPositionY(), mover->GetPositionZ() };
         WbVec const target{ x, y, z };
         Swim::Liquid const atStart = LiquidAt(mover, start.x, start.y, start.z);
         Swim::Liquid const atTarget = LiquidAt(mover, x, y, z);
@@ -4775,7 +4778,7 @@ namespace WrathBench
         // surface; into the water, only a route that ends at the point.
         if (plan.walk)
         {
-            PathResolve w = ResolvePath(mover, x, y, z, false, &usedGroundZ, &groundZ, force, &usedMeshZ);
+            PathResolve w = ResolvePath(mover, start, x, y, z, false, &usedGroundZ, &groundZ, force, &usedMeshZ);
             bool const dry = w.waterPoints == 0;
             bool const reaches = !f.targetBelow || (!w.points.empty()
                 && std::sqrt((w.points.back().x - x) * (w.points.back().x - x) + (w.points.back().y - y) * (w.points.back().y - y)
@@ -4803,7 +4806,7 @@ namespace WrathBench
 
         // The mesh between the surfaces: to the surface over the point when
         // it is under it, else to the point itself.
-        PathResolve r = ResolvePath(mover, x, y, plan.dive ? atTarget.level : z, false, &usedGroundZ, &groundZ, force,
+        PathResolve r = ResolvePath(mover, start, x, y, plan.dive ? atTarget.level : z, false, &usedGroundZ, &groundZ, force,
             &usedMeshZ, plan.ascend ? &up : nullptr);
         if (r.status)
         {
@@ -4897,14 +4900,13 @@ namespace WrathBench
     // it, else any point on the island is the same miss. `replaced` says
     // whether `out` is no longer the mesh's own answer. The character's own
     // walk only.
-    bool Manager::SwimBridge(BenchSession& s, Unit* mover, float x, float y, float z, bool unitTarget, bool force,
+    bool Manager::SwimBridge(BenchSession& s, Unit* mover, WbVec const& start, float x, float y, float z, bool unitTarget, bool force,
         PathResolve& out, Json::Writer& a, bool* replaced)
     {
         *replaced = false;
         if (!out.status || std::strcmp(out.status, "path_incomplete") != 0)
             return false;
         float const height = mover->GetCollisionHeight();
-        WbVec const start{ mover->GetPositionX(), mover->GetPositionY(), mover->GetPositionZ() };
         bool const startBelow = Swim::Below(LiquidAt(mover, start.x, start.y, start.z), start.z, height);
         if (!Swim::Bridges(true, out.islandPolys > 0, startBelow))
             return false;
@@ -4919,7 +4921,7 @@ namespace WrathBench
         };
         auto spent = [&] { return elapsed() >= BRIDGE_BUDGET; };
         ExcludePolysFilter const base;
-        dtPolyRef const startRef = MoverStartPoly(mover, query);
+        dtPolyRef const startRef = MoverStartPoly(mover, start, query);
         float endPt[3] = { y, z, x };
         dtPolyRef const endRef = CorePolyAt(query, base, endPt, nullptr);
         std::vector<dtPolyRef> island;
@@ -5042,7 +5044,7 @@ namespace WrathBench
                         [&](WbVec const& p, WbVec const& q) { return PlanSwim(mover, p, q); });
                     return c.clear ? nullptr : "line";
                 case WALK:
-                    walk = ResolvePath(mover, t.near.x, t.near.y, t.near.z, false, nullptr, nullptr, force);
+                    walk = ResolvePath(mover, start, t.near.x, t.near.y, t.near.z, false, nullptr, nullptr, force);
                     if (walk.status)
                     {
                         if (!hasOffer && ledge(walk))
@@ -5058,7 +5060,7 @@ namespace WrathBench
                     return nullptr;
                 case ON:
                     reachedOn = true;
-                    on = ResolvePath(mover, x, y, z, unitTarget, nullptr, nullptr, force, nullptr, &to);
+                    on = ResolvePath(mover, start, x, y, z, unitTarget, nullptr, nullptr, force, nullptr, &to);
                     if (on.status)
                     {
                         if (!hasOffer && ledge(on))
@@ -5336,6 +5338,12 @@ namespace WrathBench
             return;
         }
 
+        // Where the body is, which the route is planned from and the walk
+        // starts at: the server's position, or the running walk's own point.
+        WbVec start{ mover->GetPositionX(), mover->GetPositionY(), mover->GetPositionZ() };
+        float startO = mover->GetOrientation();
+        Transport* startT = mover->GetTransport();
+        int64_t clockMs = 0; // the running walk's clock, which the new one goes on from
         if (s->move.active && !WalkDrives(*s, mover, player))
         {
             // The walk still running drove another unit (control changed hands
@@ -5350,9 +5358,30 @@ namespace WrathBench
             // new request fails at planning, isMoving() stays true and every
             // later cast fails SPELL_FAILED_MOVING (~10 minutes of
             // Hearthstone casts in nav-probe c3).
+            //
+            // It turns where it is, and that is the walker's point: the
+            // server's is the last packet's, up to a heartbeat behind, and a
+            // new walk begun from there gives that run back, all of it when
+            // moves are re-sent faster than heartbeats. The clock goes on
+            // too, so the time since the last tick is walked once, by the
+            // new walk. The server's point stands when something else has
+            // moved the body since the walk's last packet (Walk::Sent), and
+            // on a forced ledge's fall, whose edge is the server's point.
             MoveState& old = s->move;
-            SendMovePacket(*s, mover, MSG_MOVE_STOP, MOVEMENTFLAG_NONE, old.curX, old.curY, old.curZ, old.curO,
-                TransportUnder(*s, mover, old.curX, old.curY, old.curZ));
+            bool const own = !old.inFall && old.sent.Holds(start.x, start.y, start.z);
+            Json::Writer a;
+            a.Add("op", "move_supersede").Add("moveId", old.moveId).Add("from", own ? "walker" : "server")
+                .Raw("serverPos", PosJson(start.x, start.y, start.z, startO));
+            if (own)
+            {
+                start = { old.curX, old.curY, old.curZ };
+                startO = old.curO;
+                startT = TransportUnder(*s, mover, start.x, start.y, start.z);
+                if (!old.stopping)
+                    clockMs = old.lastMs;
+            }
+            Audit(*s, "action", a.Raw("pos", PosJson(start.x, start.y, start.z, startO)).Str());
+            SendMovePacket(*s, mover, MSG_MOVE_STOP, MOVEMENTFLAG_NONE, start.x, start.y, start.z, startO, startT);
             FinishMove(*s, "superseded");
         }
 
@@ -5390,16 +5419,16 @@ namespace WrathBench
             // way a client's run ends. A no-op for a character already still.
             if (mover->isMoving())
                 SendMovePacket(*s, mover, MSG_MOVE_STOP, MOVEMENTFLAG_NONE,
-                    mover->GetPositionX(), mover->GetPositionY(), mover->GetPositionZ(), mover->GetOrientation(),
-                    mover->GetTransport());
+                    start.x, start.y, start.z, startO, startT);
             Json::Writer w;
             w.Add("moveId", moveId).Add("status", status);
             addMover(w);
-            w.Raw("pos", PosJson(mover->GetPositionX(), mover->GetPositionY(), mover->GetPositionZ(), mover->GetOrientation()));
+            w.Raw("pos", PosJson(start.x, start.y, start.z, startO));
             EmitEvent(*s, "WB_MOVE_RESULT", 0xFF01, w.Str());
         };
 
-        if (mover->GetExactDist2d(x, y) > Bounds::kMoveReachYards)
+        float const away = std::hypot(x - start.x, y - start.y);
+        if (away > Bounds::kMoveReachYards)
             return failEvent("too_far");
 
         // A flying mover (the Eye of Acherus, a flying vehicle) is not walked
@@ -5425,11 +5454,11 @@ namespace WrathBench
         // as it does across: the line's length is what PlanFlight samples.
         // A walked one ends on the ground the mesh finds at x,y, whatever z
         // was asked from, and is bounded by that.
-        if (flying && !Bounds::WithinReach(mover->GetPositionZ(), z, Bounds::kMoveReachYards))
+        if (flying && !Bounds::WithinReach(start.z, z, Bounds::kMoveReachYards))
             return failEvent("too_far");
         auto planFlight = [&](PathResolve& out) {
             out = PathResolve{};
-            FlightPlan const fp = PlanFlight(mover, x, y, z, out.points);
+            FlightPlan const fp = PlanFlight(mover, start, x, y, z, out.points);
             out.status = fp.status;
             if (fp.hasReached)
             {
@@ -5461,20 +5490,18 @@ namespace WrathBench
         bool transportLeg = false; // the straight leg onto or off a transport: WalkEtaMs runs it dry
         {
             Map* map = mover->GetMap();
-            Transport* startT = mover->GetTransport();
-            if (!startT)
-                startT = FindTransportAt(map, mover->GetPositionX(), mover->GetPositionY(), mover->GetPositionZ());
+            Transport* const fromT = startT ? startT : FindTransportAt(map, start.x, start.y, start.z);
             Transport* targetT = FindTransportAt(map, x, y, z);
             if (flying)
                 planFlight(r);
             // The straight leg is short in height as it is across: it ends at
             // the z asked for where no ground is found under it, and no
             // client's character crosses more than a deck's height that way.
-            else if (mover == player && (startT || targetT) && mover->GetExactDist2d(x, y) <= Bounds::kTransportLegYards
-                && Bounds::WithinReach(mover->GetPositionZ(), z, Bounds::kTransportLegYards))
+            else if (mover == player && (fromT || targetT) && away <= Bounds::kTransportLegYards
+                && Bounds::WithinReach(start.z, z, Bounds::kTransportLegYards))
             {
                 transportLeg = true;
-                bool leaving = startT != nullptr && !targetT;
+                bool leaving = fromT != nullptr && !targetT;
                 float endZ = z;
                 // A leg that leaves the transport ends on ordinary ground, and
                 // the ground is where a client's character ends up: its physics
@@ -5495,7 +5522,7 @@ namespace WrathBench
                         r.meshZ = groundZ;
                     }
                 }
-                r.points.push_back({mover->GetPositionX(), mover->GetPositionY(), mover->GetPositionZ()});
+                r.points.push_back(start);
                 r.points.push_back({x, y, endZ});
                 Json::Writer a;
                 a.Add("op", "move_transport_leg").Add("moveId", moveId)
@@ -5514,18 +5541,18 @@ namespace WrathBench
                 Json::Writer swimAudit;
                 swimAudit.Add("op", "move_swim").Add("moveId", moveId);
                 bool bridged = false;
-                if (mover == player && ResolveWater(mover, x, y, z, force, r, swimAudit))
+                if (mover == player && ResolveWater(mover, start, x, y, z, force, r, swimAudit))
                     Audit(*s, "action", swimAudit.Str());
                 else
                 {
-                    r = ResolvePath(mover, x, y, z, !guid.empty(), &usedGroundZ, &groundZ, force, &usedMeshZ);
+                    r = ResolvePath(mover, start, x, y, z, !guid.empty(), &usedGroundZ, &groundZ, force, &usedMeshZ);
                     // A swimmer the mesh refused water it could swim to (its
                     // water's pieces unlinked): the straight line across. Ground
                     // the mesh does not link to the start's, across water: the
                     // walk in, the swim across and the walk on.
-                    if (mover == player && SwimAcross(mover, x, y, z, r, swimAudit))
+                    if (mover == player && SwimAcross(mover, start, x, y, z, r, swimAudit))
                         Audit(*s, "action", swimAudit.Str());
-                    else if (mover == player && SwimBridge(*s, mover, x, y, z, !guid.empty(), force, r, swimAudit, &bridged))
+                    else if (mover == player && SwimBridge(*s, mover, start, x, y, z, !guid.empty(), force, r, swimAudit, &bridged))
                         Audit(*s, "action", swimAudit.Str());
                     // The ground and mesh z the first route read describe a
                     // route the swim or the crossing replaced.
@@ -5560,9 +5587,9 @@ namespace WrathBench
                         .Add("polys", r.longPolys).Add("pointCount", (uint64_t)r.points.size()).Str());
                 if (r.hasSnap)
                     Audit(*s, "action", Json::Writer().Add("op", "move_start_snap").Add("moveId", moveId)
-                        .Raw("from", PosJson(mover->GetPositionX(), mover->GetPositionY(), mover->GetPositionZ(), mover->GetOrientation()))
+                        .Raw("from", PosJson(start.x, start.y, start.z, startO))
                         .Raw("to", Json::Writer().Add("x", (double)r.snapX).Add("y", (double)r.snapY).Add("z", (double)r.snapZ).Str())
-                        .Add("distance", (double)std::sqrt(std::pow(r.snapX - mover->GetPositionX(), 2.0f) + std::pow(r.snapY - mover->GetPositionY(), 2.0f) + std::pow(r.snapZ - mover->GetPositionZ(), 2.0f)))
+                        .Add("distance", (double)std::sqrt(std::pow(r.snapX - start.x, 2.0f) + std::pow(r.snapY - start.y, 2.0f) + std::pow(r.snapZ - start.z, 2.0f)))
                         .Str());
                 if (r.hasStartLevel)
                     Audit(*s, "action", Json::Writer().Add("op", "move_start_level").Add("moveId", moveId)
@@ -5680,8 +5707,7 @@ namespace WrathBench
         {
             if (mover->isMoving()) // see failEvent
                 SendMovePacket(*s, mover, MSG_MOVE_STOP, MOVEMENTFLAG_NONE,
-                    mover->GetPositionX(), mover->GetPositionY(), mover->GetPositionZ(), mover->GetOrientation(),
-                    mover->GetTransport());
+                    start.x, start.y, start.z, startO, startT);
             // A climb the guard refused is answered as the route it is not
             // (Route::LedgeVerdict); `drop` stays the guard's word inside.
             char const* const verdict = r.hasDrop && std::strcmp(r.status, "drop") == 0 ? Route::LedgeVerdict(r.dropDz) : r.status;
@@ -5692,7 +5718,7 @@ namespace WrathBench
                 w.Add("flight", true);
             if (r.swim)
                 w.Add("swim", true);
-            w.Raw("pos", PosJson(mover->GetPositionX(), mover->GetPositionY(), mover->GetPositionZ(), mover->GetOrientation()));
+            w.Raw("pos", PosJson(start.x, start.y, start.z, startO));
             if (r.hasReached)
                 w.Raw("reachedPos", Json::Writer().Add("x", (double)r.reachedX).Add("y", (double)r.reachedY).Add("z", (double)r.reachedZ).Str());
             if (r.hasDoor)
@@ -5767,7 +5793,7 @@ namespace WrathBench
         sendAck(true);
         m.seg = 0;
         m.segDone = 0.0f;
-        m.lastMs = now;
+        m.lastMs = clockMs ? clockMs : now;
         m.lastPacketMs = now;
         m.lastProgressMs = now;
         m.curX = m.points[0].x; m.curY = m.points[0].y; m.curZ = m.points[0].z;

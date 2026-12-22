@@ -65,6 +65,38 @@ namespace WrathBench
         {
             return std::max<int64_t>(elapsedMs, 0) - StepMs(elapsedMs);
         }
+
+        // Where the walk's packets put the body: the last two points sent.
+        // The server holds the last one, or the one before while the last
+        // still waits in its queue. Anywhere else, something other than the
+        // walk moved the body since (a charge's spline, a moving deck).
+        inline constexpr float SENT_YARDS = 0.1f; // a deck's own reckoning of its passenger rounds
+
+        struct Sent
+        {
+            float at[2][3]{};
+            int count{0};
+
+            void Note(float x, float y, float z)
+            {
+                if (count && at[0][0] == x && at[0][1] == y && at[0][2] == z)
+                    return; // a stop and a start at one point are one place
+                std::copy(at[0], at[0] + 3, at[1]);
+                at[0][0] = x; at[0][1] = y; at[0][2] = z;
+                count = std::min(count + 1, 2);
+            }
+
+            bool Holds(float x, float y, float z) const
+            {
+                for (int i = 0; i < count; ++i)
+                {
+                    float const dx = at[i][0] - x, dy = at[i][1] - y, dz = at[i][2] - z;
+                    if (dx * dx + dy * dy + dz * dz <= SENT_YARDS * SENT_YARDS)
+                        return true;
+                }
+                return false;
+            }
+        };
     }
 }
 
