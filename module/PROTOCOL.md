@@ -1559,7 +1559,7 @@ Additional whitelisted opcodes:
 | `SMSG_UPDATE_OBJECT` | 0x0A9 | `{ "blocks": <u32>, "objects": [ ... ] }` (shapes below) |
 | `SMSG_DESTROY_OBJECT` | 0x0AA | `{ "guid": <guid-string>, "onDeath": <bool> }` |
 | `SMSG_CREATURE_QUERY_RESPONSE` | 0x061 | `{ "entry": <u32>, "found": <bool>, "name": <str?>, "subname": <str>, "type": <u32?>, "rank": <u32?> }` — on a found creature `subname` is always present, `""` when the creature has none |
-| `SMSG_GAMEOBJECT_QUERY_RESPONSE` | 0x05F | `{ "entry": <u32>, "found": <bool>, "name": <str?>, "type": <u32?>, "displayId": <u32?>, "castBarCaption": <str?>, "data": [<u32> × 24]? }` — `type` is the core's `GameobjectTypes` value (11 = transport, 19 = mailbox, 3 = chest, …); `data` is the template's 24 raw data fields as the packet carries them, their meaning the type's (a door's or a button's auto-close time in ms is index 2, the core's `GetAutoCloseTime`), absent on a packet too short to hold them; the size and quest-item list the packet also carries are not served |
+| `SMSG_GAMEOBJECT_QUERY_RESPONSE` | 0x05F | `{ "entry": <u32>, "found": <bool>, "name": <str?>, "type": <u32?>, "displayId": <u32?>, "castBarCaption": <str?>, "data": [<u32> × 24]?, "lockSkills": [{ "skillId", "name"?, "value" }]? }` — `type` is the core's `GameobjectTypes` value (11 = transport, 19 = mailbox, 3 = chest, …); `data` is the template's 24 raw data fields as the packet carries them, their meaning the type's (a door's or a button's auto-close time in ms is index 2, the core's `GetAutoCloseTime`), absent on a packet too short to hold them; `lockSkills` is what the client's tooltip reads through the template's lock id in its own Lock.dbc ("Requires Herbalism"): the skill line (named from SkillLine.dbc) and the value each skill case of the lock asks (herbalism, mining, inscription, lockpicking), absent when it asks none; the size and quest-item list the packet also carries are not served |
 | `MSG_MOVE_*` (observed) | various | `{ "guid": <guid-string>, "flags": <u32>, "pos": { "x", "y", "z", "o" } }` |
 
 `MSG_MOVE_*` covers movement of *other* nearby units/players relayed by the
@@ -2537,7 +2537,9 @@ Combat:
 | `SMSG_ATTACKSWING_BADFACING` | 0x146 | `{}` — a ready melee swing was refused: the victim is outside the attacker's front arc |
 | `SMSG_SPELL_START` | 0x131 | compact: `{ "casterGuid", "spellId", "castTimeMs", "targetGuid"? }` |
 | `SMSG_SPELL_GO` | 0x132 | compact: `{ "casterGuid", "spellId", "hitGuids": [<guid-string>], "misses": [{ "guid", "reason": <u8> }], "runesBefore"?, "runesAfter"?, "runesSpent"?: [{ "index", "passed" }] }` — the rune fields only on a player's cast carrying `CAST_FLAG_RUNE_LIST` (a Death Knight's rune spend or rune activation; `Spell::SendSpellGo`): the ready-rune bit masks before and after the cast (bit n is rune slot n) and, per rune spent, the part of its cooldown passed, 0-255. It is the one packet that says which runes a cast spent; read past the cast targets and the power left, in a guard of its own so a surprise drops the rune fields alone |
-| `SMSG_CAST_FAILED` | 0x130 | `{ "spellId", "result": <u8> }` (SpellCastResult code) |
+| `SMSG_CAST_FAILED` | 0x130 | `{ "spellId", "result": <u8>, "missingItem": <u32?>, "spellFocus": <u32?>, "toolItems": [<u32>]?, "toolCategories": [<u32>]? }` (SpellCastResult code) — the four optional fields are what the core appends for a code whose client error line names a thing (`Spell::WriteCastResultInfo`): the first reagent item missing (`reagents`), the SpellFocusObject.dbc id wanted (`requires_spell_focus`), the tool item ids (`totems`) and the TotemCategory.dbc ids (`totem_category`). The tails of the other codes are left unread |
+| `SMSG_FISH_NOT_HOOKED` | 0x1C8 | `{}` — the bobber was used before a fish bit ("No fish are hooked"), to the angler alone; the cast ends |
+| `SMSG_FISH_ESCAPED` | 0x1C9 | `{}` — a bite was not answered in time ("Your fish got away!"), to the angler alone |
 | `SMSG_SPELL_FAILURE` | 0x133 | `{ "casterGuid", "spellId", "result": <u8> }` |
 | `SMSG_SPELL_DELAYED` | 0x1E2 | `{ "casterGuid", "delayMs" }` — a cast in range pushed back by damage (`Spell::Delayed`); the client's cast bar, and `state.self.casting.endsAt` for our own, move back by `delayMs`. A channel's pushback is `MSG_CHANNEL_UPDATE` |
 | `SMSG_PERIODICAURALOG` | 0x24E | compact: `{ "targetGuid", "casterGuid", "spellId", "auraType": <u32>, "amount" }` |
@@ -2663,7 +2665,7 @@ Loot, vendor, inventory:
 | `SMSG_SOCKET_GEMS_RESULT` | 0x50B | `{ "itemGuid", "socket0", "socket1", "socket2", "bonus" }` — the answer to a raw `CMSG_SOCKET_GEMS` that went through (`Item::SendUpdateSockets`): the enchantment id in each of the three sockets and in the socket bonus, 0 for none |
 | `SMSG_ITEM_REFUND_INFO_RESPONSE` | 0x4B2 | `{ "itemGuid", "money" (copper), "honorPoints", "arenaPoints", "items": [{ "itemId", "count" }], "elapsedSeconds" }` — the answer to a raw `CMSG_ITEM_REFUND_INFO` for an item bought with an extended cost and still refundable (`Player::SendRefundInfo`; any other item gets silence): what a refund would hand back, and the played time since the purchase. Cost rows with no item are left out; the wire's unused word is consumed |
 | `SMSG_ITEM_REFUND_RESULT` | 0x4B5 | `{ "itemGuid", "result": <u32>, "money"?, "honorPoints"?, "arenaPoints"?, "items"? }` — the verdict on a raw `CMSG_ITEM_REFUND` (`Player::RefundItem`). Result 0 is a refund done, with what came back (the fields of the info response); 10 is a refusal (the refund window has run out, or the returned items would not fit in the bags) and carries only the guid and the code. The other refusals (not refundable, traded, no extended-cost row) send nothing |
-| `SMSG_TRAINER_LIST` | 0x1B1 | `{ "guid", "trainerType": <i32>, "spells": [{ "spellId", "state": <u8>, "cost" (copper, discounted), "reqLevel", "reqSkill" (skill line id, 0 = none), "reqSkillValue" }], "greeting" }` — `trainerType` 0 class, 1 mount, 2 tradeskill, 3 pet; `state` 0 available (green), 1 unavailable (red: level/skill/prerequisite/class), 2 known (gray). `state` says nothing about money: a green spell still fails with reason 1 if unaffordable |
+| `SMSG_TRAINER_LIST` | 0x1B1 | `{ "guid", "trainerType": <i32>, "spells": [{ "spellId", "name"?, "state": <u8>, "cost" (copper, discounted), "reqLevel", "reqSkill" (skill line id, 0 = none), "reqSkillValue" }], "greeting" }` — `trainerType` 0 class, 1 mount, 2 tradeskill, 3 pet; `state` 0 available (green), 1 unavailable (red: level/skill/prerequisite/class), 2 known (gray). `state` says nothing about money: a green spell still fails with reason 1 if unaffordable. `name` is the row's label, which a client reads from its own Spell.dbc for the id |
 | `SMSG_TRAINER_BUY_SUCCEEDED` | 0x1B3 | `{ "guid", "spellId" }` |
 | `SMSG_TRAINER_BUY_FAILED` | 0x1B4 | `{ "guid", "spellId", "reason": <i32> }` — 0 unavailable, 1 not enough money, 2 not enough skill (also level/prerequisites) |
 | `SMSG_INVENTORY_CHANGE_FAILURE` | 0x112 | `{ "result": <u8>, "itemGuid"?, "itemGuid2"?, "requiredLevel"? }` (InventoryResult code) |
@@ -2690,7 +2692,19 @@ Cat Form 1, Stealth 30, …). They are read from the DBC store a client has, not
 from the server's corrected `SpellInfo`, so a `stances` list joined to the
 book's `form` rows names the stance an `only_shapeshift` refusal wants. Some
 spells may also be cast in no form at all, which the mask does not say (the
-core's `SPELL_ATTR2_ALLOW_WHILE_NOT_SHAPESHIFTED`):
+core's `SPELL_ATTR2_ALLOW_WHILE_NOT_SHAPESHIFTED`).
+
+The row also carries what the client's tradeskill window and tooltip read for a
+recipe, each absent when there is none. From Spell.dbc: `reagents`
+(`[{ "itemId", "count" }]`), `toolItems` (item ids), `toolCategories`
+(TotemCategory.dbc ids: any item of the category serves), `spellFocus` (the
+SpellFocusObject.dbc id it is cast beside; a game object of type 8 names the
+same id in its template's `data[0]` and its reach in yards in `data[1]`) and
+`creates` (`{ "itemId", "count", "maxCount"? }`). From SkillLineAbility.dbc,
+for a profession's spell only: `skillId`, and `yellowAt` / `grayAt`, the skill
+values the recipe's name changes colour at (green is halfway; gray teaches
+nothing). The items named are queried like a vendor list's, so their
+`SMSG_ITEM_QUERY_SINGLE_RESPONSE` follows:
 
 | opcode | id | `data` fields |
 |---|---|---|

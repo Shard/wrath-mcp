@@ -65,6 +65,14 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Added
 
+- **What a client shows a crafter and an angler.** On the wire:
+  `SMSG_CAST_FAILED` carries `missingItem`, `spellFocus`, `toolItems` and
+  `toolCategories`; `SMSG_FISH_NOT_HOOKED` and `SMSG_FISH_ESCAPED` are
+  served; trainer rows carry `name`; spellbook rows carry a recipe's
+  reagents, tools, focus, product and colour thresholds; and
+  `SMSG_GAMEOBJECT_QUERY_RESPONSE` carries `lockSkills`. In the SDK:
+  `recipe` on `state.spells()` rows, `requiresSkill` and `hooked` on
+  `state.units()` rows, and `learned` on `buySpell`'s result.
 - **The auction house.** The raw allowlist takes `MSG_AUCTION_HELLO`, the
   three auction lists, `CMSG_AUCTION_SELL_ITEM`, `_PLACE_BID` and
   `_REMOVE_ITEM`, and the module serves every answer and notice a client
@@ -559,6 +567,11 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Changed
 
+- **`lootCorpse` gathers a herb or a vein** with the character's own
+  gathering spell, where it tried the Opening spells and never that one.
+- **A refused craft, gathering or cast of a line says why.** The hints name
+  the missing reagents, tool or object, the skill a node takes, full bags, a
+  node already taken, a bobber used too early and a bite missed.
 - **Bun 1.4.5, from 1.4.4**, for its security fixes. No snippet tried reads
   differently on it; `scripts/bun-diff.ts` prints what does between any two Bun
   binaries.
@@ -848,6 +861,10 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Fixed
 
+- **`lootCorpse` empties the window a spell or a bobber opened.** After a
+  skinning it sent a second `CMSG_LOOT`, which closed the skinning's window,
+  and answered `empty` while the leather arrived; on a landed fish or a
+  disenchanted item it timed out.
 - A move walks round a door-type object standing in the open instead of
   being refused at it. The door test refused any route a shut
   `GAMEOBJECT_TYPE_DOOR` model stood across, and not every such object is

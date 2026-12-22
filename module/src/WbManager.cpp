@@ -6097,6 +6097,35 @@ namespace WrathBench
         return f;
     }
 
+    // The skills a game object template's lock takes, as the client's tooltip
+    // reads them ("Requires Herbalism"): the lock id among the template's data
+    // words, that id's row in the client's own Lock.dbc, and the skill behind
+    // each lock type (herbalism, mining, inscription, lockpicking), named from
+    // SkillLine.dbc. Empty when the lock asks no skill.
+    static std::string LockSkillsJson(uint32 entry)
+    {
+        GameObjectTemplate const* t = sObjectMgr->GetGameObjectTemplate(entry);
+        LockEntry const* lock = t ? sLockStore.LookupEntry(t->GetLockId()) : nullptr;
+        if (!lock)
+            return {};
+        std::string out;
+        for (uint8 i = 0; i < MAX_LOCK_CASE; ++i)
+        {
+            if (lock->Type[i] != LOCK_KEY_SKILL)
+                continue;
+            SkillType const skill = SkillByLockType(LockType(lock->Index[i]));
+            if (skill == SKILL_NONE)
+                continue;
+            Json::Writer row;
+            row.Add("skillId", uint32(skill));
+            if (SkillLineEntry const* line = sSkillLineStore.LookupEntry(skill))
+                if (line->name[0])
+                    row.Add("name", line->name[0]);
+            out += (out.empty() ? "" : ",") + row.Add("value", lock->Skill[i]).Str();
+        }
+        return out.empty() ? out : "[" + out + "]";
+    }
+
     // Whether a client right-clicking this door or button would send no
     // CMSG_GAMEOBJ_USE. GO_FLAG_LOCKED is what makes a lock's open-hand case
     // stop answering: the keyed dungeon doors (lock 299, say: a key,
@@ -11125,6 +11154,110 @@ namespace WrathBench
         return out + "]";
     }
 
+    // What Spell::WriteCastResultInfo appends after the result for the codes
+    // whose client error line names a thing: the first missing reagent, the
+    // spell focus (SpellFocusObject.dbc id), the tool items or the tool
+    // categories (TotemCategory.dbc ids, one or two). The core writes zeros
+    // for need_more_items, min_skill and fishing_too_low, so those are left.
+    static void AddCastFailedDetail(WorldPacket& p, Json::Writer& w, uint8 result, std::vector<uint32_t>& itemEntries)
+    {
+        auto ids = [&p](std::vector<uint32_t>* items) {
+            std::string out = "[";
+            while (p.size() - p.rpos() >= sizeof(uint32))
+            {
+                uint32 id; p >> id;
+                if (items) items->push_back(id);
+                if (out.size() > 1) out += ',';
+                out += std::to_string(id);
+            }
+            return out + "]";
+        };
+        switch (result)
+        {
+            case SPELL_FAILED_REAGENTS:
+            case SPELL_FAILED_REQUIRES_SPELL_FOCUS:
+                if (p.size() - p.rpos() >= sizeof(uint32))
+                {
+                    uint32 id; p >> id;
+                    if (result == SPELL_FAILED_REAGENTS)
+                        itemEntries.push_back(id);
+                    if (id)
+                        w.Add(result == SPELL_FAILED_REAGENTS ? "missingItem" : "spellFocus", id);
+                }
+                break;
+            case SPELL_FAILED_TOTEMS:
+                w.Raw("toolItems", ids(&itemEntries));
+                break;
+            case SPELL_FAILED_TOTEM_CATEGORY:
+                w.Raw("toolCategories", ids(nullptr));
+                break;
+            default:
+                break;
+        }
+    }
+
+    // A spell's recipe facts, as the client's tooltip and tradeskill window
+    // read them: from its own Spell.dbc the reagents, the tools (Totem item
+    // ids, TotemCategory ids), the spell focus it is cast beside and the item
+    // it makes; from its SkillLineAbility.dbc the profession it belongs to
+    // and the skill values its name turns yellow and gray at in that window
+    // (green is halfway, Player::UpdateCraftSkill). Each is omitted when there is none, so a combat
+    // spell's row does not grow. The items named go to `itemEntries`, queried
+    // like any other cache miss.
+    static void AddRecipeFields(Json::Writer& w, uint32 spellId, SpellEntry const* e, std::vector<uint32_t>& itemEntries)
+    {
+        std::string reagents;
+        for (std::size_t i = 0; i < e->Reagent.size(); ++i)
+            if (e->Reagent[i] > 0 && e->ReagentCount[i])
+            {
+                itemEntries.push_back(uint32(e->Reagent[i]));
+                reagents += (reagents.empty() ? "" : ",")
+                    + Json::Writer().Add("itemId", (uint32)e->Reagent[i]).Add("count", e->ReagentCount[i]).Str();
+            }
+        if (!reagents.empty())
+            w.Raw("reagents", "[" + reagents + "]");
+        auto idList = [&w](char const* key, std::array<uint32, 2> const& ids) {
+            std::string out;
+            for (uint32 id : ids)
+                if (id)
+                    out += (out.empty() ? "" : ",") + std::to_string(id);
+            if (!out.empty())
+                w.Raw(key, "[" + out + "]");
+        };
+        idList("toolItems", e->Totem);
+        for (uint32 id : e->Totem)
+            itemEntries.push_back(id); // QueryItems skips 0
+        idList("toolCategories", e->TotemCategory);
+        if (e->RequiresSpellFocus)
+            w.Add("spellFocus", e->RequiresSpellFocus);
+        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+            if ((e->Effect[i] == SPELL_EFFECT_CREATE_ITEM || e->Effect[i] == SPELL_EFFECT_CREATE_ITEM_2) && e->EffectItemType[i])
+            {
+                // The client's own arithmetic: base points plus a roll of 1..die sides.
+                int32 const low = e->EffectBasePoints[i] + (e->EffectDieSides[i] > 0 ? 1 : 0);
+                int32 const high = e->EffectBasePoints[i] + e->EffectDieSides[i];
+                Json::Writer made;
+                made.Add("itemId", e->EffectItemType[i]).Add("count", std::max<int32>(low, 1));
+                if (high > std::max<int32>(low, 1))
+                    made.Add("maxCount", high);
+                w.Raw("creates", made.Str());
+                itemEntries.push_back(e->EffectItemType[i]);
+                break;
+            }
+        SkillLineAbilityMapBounds const bounds = sSpellMgr->GetSkillLineAbilityMapBounds(spellId);
+        for (auto it = bounds.first; it != bounds.second; ++it)
+        {
+            SkillLineAbilityEntry const* a = it->second;
+            SkillLineEntry const* line = sSkillLineStore.LookupEntry(a->SkillLine);
+            if (!line || (line->categoryId != SKILL_CATEGORY_PROFESSION && line->categoryId != SKILL_CATEGORY_SECONDARY))
+                continue;
+            w.Add("skillId", a->SkillLine);
+            if (a->TrivialSkillLineRankHigh)
+                w.Add("yellowAt", a->TrivialSkillLineRankLow).Add("grayAt", a->TrivialSkillLineRankHigh);
+            break;
+        }
+    }
+
     // A spellbook row's stance facts, as the client's own Spell.dbc has them:
     // the forms the spell may be cast in (`stances`) and may not
     // (`stancesNot`), and the form a form-changing spell puts the caster in
@@ -11133,7 +11266,7 @@ namespace WrathBench
     // which the server corrects for itself (SpellInfoCorrections). Each is
     // omitted when the DBC says nothing. Spellbook rows only: AddSpellFields
     // rides on every aura and cast event, which have no use for it.
-    static void AddSpellbookFields(Json::Writer& w, uint32 spellId)
+    static void AddSpellbookFields(Json::Writer& w, uint32 spellId, std::vector<uint32_t>& itemEntries)
     {
         AddSpellFields(w, spellId);
         SpellEntry const* e = sSpellStore.LookupEntry(spellId);
@@ -11150,13 +11283,14 @@ namespace WrathBench
                 w.Add("form", (uint32)e->EffectMiscValue[i]);
                 break;
             }
+        AddRecipeFields(w, spellId, e, itemEntries);
     }
 
-    static std::string SpellJson(uint32 spellId)
+    static std::string SpellJson(uint32 spellId, std::vector<uint32_t>& itemEntries)
     {
         Json::Writer w;
         w.Add("spellId", spellId);
-        AddSpellbookFields(w, spellId);
+        AddSpellbookFields(w, spellId, itemEntries);
         return w.Str();
     }
 
@@ -11696,6 +11830,17 @@ namespace WrathBench
                 case SMSG_ATTACKSWING_BADFACING:
                     name = "SMSG_ATTACKSWING_BADFACING";
                     break;
+                // The two fishing errors a client prints, both bodiless and to
+                // the angler alone: the bobber used before a bite
+                // (GameObject::Use, "No fish are hooked") and a bite left
+                // until it was gone (GameObject::Update, "Your fish got
+                // away!").
+                case SMSG_FISH_NOT_HOOKED:
+                    name = "SMSG_FISH_NOT_HOOKED";
+                    break;
+                case SMSG_FISH_ESCAPED:
+                    name = "SMSG_FISH_ESCAPED";
+                    break;
                 case SMSG_SPELL_START:
                 {
                     name = "SMSG_SPELL_START";
@@ -11788,6 +11933,7 @@ namespace WrathBench
                     uint8 castCount; uint32 spellId; uint8 result;
                     p >> castCount >> spellId >> result;
                     w.Add("spellId", spellId).Add("result", (uint32)result);
+                    AddCastFailedDetail(p, w, result, itemEntries);
                     break;
                 }
                 case SMSG_SPELL_FAILURE:
@@ -12174,7 +12320,7 @@ namespace WrathBench
                     {
                         uint32 spellId; uint16 slot; p >> spellId >> slot;
                         if (i) spells += ',';
-                        spells += SpellJson(spellId);
+                        spells += SpellJson(spellId, itemEntries);
                     }
                     spells += "]";
                     // Upstream quirk (AzerothCore Player::_LoadSpells,
@@ -12214,7 +12360,7 @@ namespace WrathBench
                     name = "SMSG_LEARNED_SPELL";
                     uint32 spellId; p >> spellId;
                     w.Add("spellId", spellId);
-                    AddSpellbookFields(w, spellId);
+                    AddSpellbookFields(w, spellId, itemEntries);
                     break;
                 }
                 case SMSG_REMOVED_SPELL:
@@ -12231,7 +12377,7 @@ namespace WrathBench
                     name = "SMSG_SUPERCEDED_SPELL";
                     uint32 oldId, newId; p >> oldId >> newId;
                     w.Add("supersededSpellId", oldId).Add("spellId", newId);
-                    AddSpellbookFields(w, newId);
+                    AddSpellbookFields(w, newId, itemEntries);
                     break;
                 }
                 case SMSG_SPELL_COOLDOWN:
@@ -13915,7 +14061,14 @@ namespace WrathBench
                         int32 reqSkillValue; p >> reqSkillValue;
                         p.rpos(p.rpos() + 12);              // ReqAbility[3]: prerequisite spell ids, summarised by state
                         if (!firstSpell) spells += ',';
-                        spells += Json::Writer().Add("spellId", spellId).Add("state", (uint32)state)
+                        Json::Writer row;
+                        row.Add("spellId", spellId);
+                        // The row's label, which the client reads from its own
+                        // Spell.dbc for the id, as on the spellbook rows.
+                        if (SpellInfo const* info = sSpellMgr->GetSpellInfo(uint32(spellId)))
+                            if (info->SpellName[0])
+                                row.Add("name", info->SpellName[0]);
+                        spells += row.Add("state", (uint32)state)
                             .Add("cost", cost).Add("reqLevel", (uint32)reqLevel)
                             .Add("reqSkill", reqSkill).Add("reqSkillValue", reqSkillValue).Str();
                         firstSpell = false;
@@ -14060,6 +14213,8 @@ namespace WrathBench
                         raw += "]";
                         w.Raw("data", raw);
                     }
+                    if (std::string const skills = LockSkillsJson(entry); !skills.empty())
+                        w.Raw("lockSkills", skills);
                     break;
                 }
                 case SMSG_ITEM_QUERY_SINGLE_RESPONSE:
