@@ -43,7 +43,8 @@ afterAll(async () => {
 describe("the sandbox child of the executable", () => {
   const hosts: SandboxHost[] = [];
   afterEach(async () => {
-    launchFrom(undefined);
+    // Back to what the run was started on: the source, or the executable `fixtures/standalone.ts` was given.
+    launchFrom(process.env["WRATH_MCP_EXE"]);
     await Promise.all(hosts.splice(0).map((h) => h.stop()));
   });
   function makeHost(o: { entryPath?: string } = {}): SandboxHost {
