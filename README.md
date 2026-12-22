@@ -133,7 +133,7 @@ repository, and none of it may be committed here.
 
 ## Quick start
 
-With Bun 1.4.4 (`.bun-version`) and Linux:
+With Bun 1.4.5 (`.bun-version`) and Linux:
 
 ```bash
 bun install --frozen-lockfile
