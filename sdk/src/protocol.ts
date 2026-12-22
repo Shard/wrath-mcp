@@ -849,6 +849,8 @@ export const gameObjectQueryResponseDataSchema = z.looseObject({
   castBarCaption: z.string().optional(),
   /** The template's 24 raw data fields, their meaning the type's (a door's auto-close ms at index 2). */
   data: z.array(z.number()).optional(),
+  /** The skills the template's lock asks (Lock.dbc): a herb's, a vein's, a lockpick's. */
+  lockSkills: z.array(z.looseObject({ skillId: z.number(), name: z.string().optional(), value: z.number() })).optional(),
 });
 export type GameObjectQueryResponseData = z.infer<typeof gameObjectQueryResponseDataSchema>;
 
@@ -1269,11 +1271,20 @@ export const spellGoDataSchema = z.looseObject({
 });
 export type SpellGoData = z.infer<typeof spellGoDataSchema>;
 
-/** `result` is a SpellCastResult code; `reason` is its name (`spellCastResultName`), undefined for an unknown code. */
+/**
+ * `result` is a SpellCastResult code; `reason` is its name (`spellCastResultName`), undefined for an unknown code.
+ * The rest is what the refusal names, on the codes that name something: the
+ * reagent missing, the spell focus wanted (a SpellFocusObject.dbc id), the
+ * tool items, the tool categories (TotemCategory.dbc ids).
+ */
 export const castFailedDataSchema = z
   .looseObject({
     spellId: z.number(),
     result: z.number(),
+    missingItem: z.number().optional(),
+    spellFocus: z.number().optional(),
+    toolItems: z.array(z.number()).optional(),
+    toolCategories: z.array(z.number()).optional(),
   })
   .transform(withCastReason);
 export type CastFailedData = z.infer<typeof castFailedDataSchema>;
@@ -1963,6 +1974,8 @@ export type ItemRefundResultData = z.infer<typeof itemRefundResultDataSchema>;
  */
 export const trainerSpellSchema = z.looseObject({
   spellId: z.number(),
+  /** The row's label, as the trainer window shows it (Spell.dbc). */
+  name: z.string().optional(),
   state: z.number(),
   cost: z.number(),
   reqLevel: z.number(),
@@ -2007,6 +2020,21 @@ const spellStanceFields = {
 };
 
 /**
+ * What a spellbook row's recipe takes and makes, each absent when the row has
+ * none (module/PROTOCOL.md, "Spellbook, cooldowns, talents").
+ */
+const spellRecipeFields = {
+  reagents: z.array(z.looseObject({ itemId: z.number(), count: z.number() })).optional(),
+  toolItems: z.array(z.number()).optional(),
+  toolCategories: z.array(z.number()).optional(),
+  spellFocus: z.number().optional(),
+  creates: z.looseObject({ itemId: z.number(), count: z.number(), maxCount: z.number().optional() }).optional(),
+  skillId: z.number().optional(),
+  yellowAt: z.number().optional(),
+  grayAt: z.number().optional(),
+};
+
+/**
  * One spellbook row. `rank` and `name` are what a client reads from its own
  * Spell.dbc for the id (1 / absent for an unranked or unknown spell); the
  * module serves them the way it serves item-template fields, and the stance
@@ -2017,6 +2045,7 @@ export const knownSpellSchema = z.looseObject({
   rank: z.number().optional(),
   name: z.string().optional(),
   ...spellStanceFields,
+  ...spellRecipeFields,
 });
 export type KnownSpellData = z.infer<typeof knownSpellSchema>;
 
@@ -2052,6 +2081,7 @@ export const supersededSpellDataSchema = z.looseObject({
   rank: z.number().optional(),
   name: z.string().optional(),
   ...spellStanceFields,
+  ...spellRecipeFields,
 });
 export type SupersededSpellData = z.infer<typeof supersededSpellDataSchema>;
 
@@ -2515,6 +2545,9 @@ export const eventDataSchemas = {
   SMSG_SPELL_START: spellStartDataSchema,
   SMSG_SPELL_GO: spellGoDataSchema,
   SMSG_CAST_FAILED: castFailedDataSchema,
+  // The angler's two errors, bodiless: used before a bite, and a bite missed.
+  SMSG_FISH_NOT_HOOKED: emptyDataSchema,
+  SMSG_FISH_ESCAPED: emptyDataSchema,
   SMSG_SPELL_FAILURE: spellFailureDataSchema,
   SMSG_SPELL_DELAYED: spellDelayedDataSchema,
   SMSG_PERIODICAURALOG: periodicAuraLogDataSchema,

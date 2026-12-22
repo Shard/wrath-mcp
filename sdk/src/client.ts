@@ -66,6 +66,7 @@ import {
   type AttackerStateUpdateData,
   type SpellStartData,
   type InventoryChangeFailureData,
+  type LearnedSpellData,
   type CastFailedData,
   type ItemPushResultData,
   type KnownMoveStatus,
@@ -160,6 +161,8 @@ import {
   type UnitPosition,
   type UnitView,
   type WorldPosition,
+  toolCategoryName,
+  type RequiredSkill,
 } from "./state";
 import type { z } from "zod";
 import { isFuzzy, normaliseName, resolveName, type ResolvedRef, type ResolveTier } from "./resolve";
@@ -2934,10 +2937,33 @@ const LOOT_PUSH_GRACE_MS = 1500;
  * takes the first the server accepts; a wrong one is refused before the cast
  * starts (`SMSG_CAST_FAILED`, `SPELL_FAILED_BAD_TARGETS`), costing one round
  * trip. Lock types: 13 Open Kneeling (6478), 5 Open (3365), 10 Quick Open
- * (6247), 12 Open Tinkering (6477). Profession nodes (herbs, ore) need the
- * gathering spell and are not chests to this helper.
+ * (6247), 12 Open Tinkering (6477). A herb or a vein is the same type of
+ * object with a lock that asks a profession (`UnitView.requiresSkill`), and a
+ * client's right-click casts that profession's spell at it (`GATHER_SPELLS`).
  */
 const CHEST_OPEN_SPELLS: readonly number[] = [6478, 3365, 6247, 6477];
+
+/**
+ * The spells that open a gathering lock, by skill line, every rank: Herb
+ * Gathering (182) and Mining (186). A character's book holds the rank it
+ * trained; each rank opens any node its skill value reaches.
+ */
+const GATHER_SPELLS: Readonly<Record<number, readonly number[]>> = {
+  182: [50300, 28695, 11993, 3570, 2368, 2366],
+  186: [50310, 29354, 10248, 3564, 2576, 2575],
+};
+
+/** How long after a gathering cast landed its loot window may still come, in ms; the server sends both in one tick. */
+const GATHER_WINDOW_MS = 1_000;
+
+/** How long after `SMSG_SPELL_GO` a `SMSG_CAST_FAILED` is still that cast's: an effect that failed as it landed (a lock roll). */
+const CAST_LANDED_MS = 500;
+
+/** How long `lootCorpse` waits for the window of an object just used, in ms: the use and the window are one round trip. */
+const OPENED_WINDOW_MS = 3_000;
+
+/** `LOOT_CORPSE`: a window `CMSG_LOOT` opens. Any other type was opened by a spell or a bobber, and `CMSG_LOOT` cannot open it again. */
+const LOOT_TYPE_CORPSE = 1;
 /** SpellCastResult: the lock does not fit the spell (or the target is no lock). */
 const SPELL_FAILED_BAD_TARGETS = 12;
 
@@ -3275,7 +3301,7 @@ function lootSilenceNote(state: StateCache, guid: string): string {
   if (obj === undefined) return `${guid} is not in view`;
   const name = obj.name?.value ?? guid;
   const type = obj.objectType?.value;
-  if (type !== undefined && type !== "unit") return `${name} is a ${type}, and the server opens this window only on a creature's corpse`;
+  if (type !== undefined && type !== "unit") return `${name} is a ${type}: only using it (interact for an object, the spell aimed at it for an item) opens its window`;
   const row = state.units().find((u) => u.guid === guidKey(guid));
   const distance = distanceToUnit(state, guid);
   const facts = [
@@ -3324,8 +3350,9 @@ export type LootResult =
       /**
        * SpellCastResult code of the last refusal (12 = bad targets: no open-hand lock type fits);
        * for a key used on a locked chest, the key's refusal as `useItem` reports it.
+       * Absent when nothing was sent (a node of a profession you do not have).
        */
-      readonly reason: number;
+      readonly reason?: number;
       readonly hint: string;
     }
   | ({
@@ -3619,6 +3646,8 @@ interface PendingCast {
   readonly origin: number | undefined;
   /** When the watch lapses (epoch ms); a cast that starts pushes it out by its cast time. */
   expiresAt: number;
+  /** `SMSG_SPELL_GO` has come: only an effect that failed as it landed is still to be heard (`CAST_LANDED_MS`). */
+  landed?: boolean;
 }
 
 /**
@@ -3649,6 +3678,14 @@ const QUEST_POI_PER_SECOND = 10;
 
 /** How long `createSession` waits for the login's own position after the module's answer, in ms. */
 const SESSION_POSITION_WAIT_MS = 3_000;
+
+/** Two packets this close (ms, the server's clock) came of one server tick. */
+const SAME_TICK_MS = 50;
+
+const FISH_NOT_HOOKED_HINT =
+  "no fish was on the line yet, and using the bobber early ended the cast; wait for its state.units() row to read hooked: true, then interact with it";
+const FISH_ESCAPED_HINT =
+  "a fish bit and got away: the bobber (goType fishingnode) read hooked: true for a few seconds and was not used in that time";
 
 /** Timer slack past `settlesAt` for a death the window's own watch saw (`settledByDeath`). */
 const CAST_DEATH_SLACK_MS = 50;
@@ -3701,6 +3738,16 @@ const CAST_FAILURE_MEANING: Readonly<Record<string, string>> = {
   not_known: "you do not know this spell",
   no_combo_points: "it needs combo points on the target",
   reagents: "a reagent it needs is missing",
+  totem_category: "a tool it needs is not in your bags",
+  totems: "a tool it needs is not in your bags",
+  try_again: "the attempt failed, as it can at a low skill; cast it again",
+  target_unskinnable:
+    "it cannot be skinned as it is: loot it empty first (its state.units() row then reads skinnable: true); one already skinned, " +
+    "or of a kind with no hide, never does",
+  target_not_looted: "it still holds loot; loot it empty first",
+  not_here: "it cannot be done here",
+  too_shallow: "the water where the line landed is too shallow; turn or move so that deeper water is 10-20y ahead",
+  item_already_enchanted: "that item already has an enchantment this one cannot replace",
   nothing_to_dispel: "the target has nothing it can dispel",
   equipped_item_class_mainhand: "it needs a fitting weapon in the main hand, and a broken one (durability 0) does not count",
   equipped_item_class_offhand: "it needs a fitting weapon in the off hand, and a broken one (durability 0) does not count",
@@ -3747,6 +3794,7 @@ const CAST_FAILURE_MEANING: Readonly<Record<string, string>> = {
   item_not_ready: "the item's cooldown is still running",
   too_many_of_item: "you already carry as many of the item it makes as you may",
   requires_spell_focus: "it needs a particular object nearby (a forge, an anvil, a campfire, …)",
+  not_here_fishing: "the line did not land in water; turn or move so that open water is 10-20y ahead",
   target_not_in_party: "the target is not in your party",
   level_requirement: "your level is too low for it",
   no_pet: "you have no pet",
@@ -3791,6 +3839,8 @@ function castFailedHint(
   casting?: string,
   /** The meaning in words of its own, for a cause no table row can hold (`sameInstantHit`, a cooldown's time left). */
   said?: string,
+  /** What the refusal named beside its code (`CastFailedData`). */
+  named: Partial<CastFailedData> = {},
 ): string {
   cause = aimedCause(cast, cause);
   if (cause === "bad_targets") cause = badTargetsCause(state, cast);
@@ -3807,8 +3857,10 @@ function castFailedHint(
   // Our own cast still running says more than the refusal's own words:
   // the 2026-10-21 mage's routine sent a cast 11 ms after the last one and
   // read not_ready as a cooldown.
+  if (cause === "not_here" && FISHING_SPELLS.has(cast.spellId)) cause = "not_here_fishing";
   const meaning =
     said ??
+    craftRefusal(state, cast, reason, named) ??
     (casting !== undefined && cause === "not_ready"
       ? `you are still casting ${casting}; ${CAST_FAILURE_MEANING.not_ready}`
       : CAST_FAILURE_MEANING[cause]);
@@ -3823,6 +3875,60 @@ function castFailedHint(
   // The reason itself is the tally line's status (`castSpell <reason>: …`), so
   // the hint says what it means and names nothing twice.
   return `${label}${on}: ${meaning ?? "the server refused it"}${broken}`;
+}
+
+/** Fishing, every rank. */
+const FISHING_SPELLS: ReadonlySet<number> = new Set([7620, 7731, 7732, 18248, 33095, 51294]);
+
+/**
+ * A crafting or gathering refusal with the thing it names, or undefined when
+ * it names none: the reagent short, the tool, the object to stand by (and the
+ * nearest one in view), the skill a node asks against your own.
+ */
+function craftRefusal(state: StateCache, cast: PendingCast, reason: string, named: Partial<CastFailedData>): string | undefined {
+  const itemName = (id: number): string => state.items.get(id)?.value.name ?? `item ${id}`;
+  if (reason === "reagents") {
+    const short = state.spell(cast.spellId)?.recipe?.reagents?.filter((r) => r.have < r.count) ?? [];
+    if (short.length > 0) return `you are short of ${short.map((r) => `${r.name ?? `item ${r.itemId}`} (needs ${r.count}, you carry ${r.have})`).join(" and ")}`;
+    return named.missingItem === undefined ? undefined : `you are short of ${itemName(named.missingItem)}`;
+  }
+  if (reason === "totem_category" || reason === "totems") {
+    const tools = [...(named.toolItems ?? []).map(itemName), ...(named.toolCategories ?? []).map(toolCategoryName)];
+    return tools.length === 0 ? undefined : `it needs a tool you do not carry: ${tools.join(" or ")}`;
+  }
+  if (reason === "requires_spell_focus" && named.spellFocus !== undefined) {
+    const near = nearestFocus(state, named.spellFocus);
+    const seen =
+      near === undefined
+        ? "none is in view"
+        : `the nearest in view, ${near.name}, is ${Math.round(near.distance)}y away and you must be within ${near.reach}y of it`;
+    return `it must be cast beside a particular object (${state.spellFocusName(named.spellFocus)}); ${seen}`;
+  }
+  if (reason === "low_castlevel" || reason === "bad_targets") {
+    const key = cast.targetGuid === undefined ? undefined : guidKey(cast.targetGuid);
+    const node = key === undefined ? undefined : state.units({ type: "gameObject" }).find((u) => u.guid === key);
+    const needs = node?.requiresSkill;
+    if (needs === undefined) return undefined;
+    return gatherNeeds(state, needs);
+  }
+  return undefined;
+}
+
+/** What a node's lock asks against what you have. */
+function gatherNeeds(state: StateCache, needs: RequiredSkill): string {
+  const name = needs.name ?? `skill ${needs.skillId}`;
+  const own = state.skill(needs.skillId);
+  if (own === undefined) return `it takes ${name}, which you have not learned`;
+  return own.value < needs.value ? `it takes ${name} ${needs.value} and yours is ${own.value}` : `it takes ${name}, and this spell is not that`;
+}
+
+/** The nearest object in view that is spell focus `id`. */
+function nearestFocus(state: StateCache, id: number): { name: string; distance: number; reach: number } | undefined {
+  for (const u of state.units({ type: "gameObject" })) {
+    const focus = u.entry === undefined ? undefined : state.gameObjects.get(u.entry)?.value.focus;
+    if (focus?.id === id && u.distance !== undefined) return { name: u.name ?? "one", distance: u.distance, reach: focus.reach };
+  }
+  return undefined;
 }
 
 /**
@@ -4457,7 +4563,13 @@ export type TrainerListResult =
  * `reason` is the raw `SMSG_TRAINER_BUY_FAILED` code.
  */
 export type BuySpellResult =
-  | { readonly ok: true; readonly status: "learned"; readonly spellId: number }
+  | {
+      readonly ok: true;
+      readonly status: "learned";
+      readonly spellId: number;
+      /** The spells it put in your book when they are not `spellId` itself: a profession's rank teaches the ones you cast. */
+      readonly learned?: readonly { readonly spellId: number; readonly name: string | undefined }[];
+    }
   | {
       readonly ok: false;
       readonly status: "buy_failed";
@@ -6951,6 +7063,24 @@ export class WrathClient {
       : this.action({ action: "cast_spell", spellId, targetGuid, ...aimFields(aim) });
   }
 
+  /** The last item refusal heard: a craft with no room is told by it alone (`castVerdict`). */
+  private lastItemRefusal: { result: number; ts: number } | undefined;
+
+  /**
+   * A gathering cast that landed on a node no longer in view: the server lets
+   * the cast run out and says nothing, where a client had no node to click.
+   */
+  private noteGoneNode(cast: PendingCast): void {
+    if (cast.targetGuid === undefined || this.state.nearby.has(guidKey(cast.targetGuid))) return;
+    if (!Object.values(GATHER_SPELLS).some((ids) => ids.includes(cast.spellId))) return;
+    this.tallyActionHint(
+      cast.origin,
+      "castSpell",
+      "node_gone",
+      castFailedHint(this.state, cast, "node_gone", "node_gone", undefined, "it is no longer there (gathered already, by you or another), so the cast gave nothing"),
+    );
+  }
+
   /**
    * Fold the server's answer to a `castSpell` into the hint tally. A cast
    * starting extends the watch by its cast time, so an interrupt mid-cast is
@@ -6960,6 +7090,15 @@ export class WrathClient {
    * them) and is not a refusal a client shows.
    */
   private castVerdict(event: StreamEvent): void {
+    // The angler's two errors name no spell and come outside any cast watch.
+    if (isEvent(event, "SMSG_FISH_NOT_HOOKED")) {
+      this.tallyActionHint(undefined, "interact", "not_hooked", FISH_NOT_HOOKED_HINT);
+      return;
+    }
+    if (isEvent(event, "SMSG_FISH_ESCAPED")) {
+      this.tallyActionHint(undefined, "castSpell", "fish_escaped", FISH_ESCAPED_HINT);
+      return;
+    }
     if (this.pendingCasts.size === 0 || isDecodeError(event.data)) return;
     const own = (caster: string): boolean => this.state.self.guid === undefined || guidKey(caster) === this.state.self.guid;
     const pendingFor = (spellId: number): PendingCast | undefined => {
@@ -6979,18 +7118,39 @@ export class WrathClient {
     }
     if (isEvent(event, "SMSG_SPELL_GO")) {
       const d = event.data as SpellGoData;
-      if (own(d.casterGuid) && pendingFor(d.spellId) !== undefined) this.pendingCasts.delete(d.spellId);
+      const cast = own(d.casterGuid) ? pendingFor(d.spellId) : undefined;
+      if (cast === undefined) return;
+      cast.landed = true;
+      cast.expiresAt = Date.now() + CAST_LANDED_MS;
+      this.noteGoneNode(cast);
       return;
     }
-    let failed: { spellId: number; result: number; reason: string | undefined } | undefined;
+    if (isEvent(event, "SMSG_INVENTORY_CHANGE_FAILURE")) {
+      this.lastItemRefusal = { result: (event.data as InventoryChangeFailureData).result, ts: event.ts };
+      return;
+    }
+    let failed: ({ spellId: number; result: number; reason: string | undefined } & Partial<CastFailedData>) | undefined;
     if (isEvent(event, "SMSG_CAST_FAILED")) failed = event.data as CastFailedData;
     else if (isEvent(event, "SMSG_SPELL_FAILURE") && own((event.data as SpellFailureData).casterGuid)) {
       failed = event.data as SpellFailureData;
     }
-    if (failed === undefined || failed.reason === "dont_report") return;
+    if (failed === undefined) return;
+    // The item refusal a client shows in place of the cast's: what a craft has
+    // no bag room for is refused as an item, in the same tick, before it.
+    const item = this.lastItemRefusal;
+    const noRoom = failed.reason === "dont_report" && item !== undefined && item.result !== 0 && Math.abs(event.ts - item.ts) <= SAME_TICK_MS;
+    if (failed.reason === "dont_report" && !noRoom) return;
     const cast = pendingFor(failed.spellId);
     if (cast === undefined) return;
+    // Past its landing only an effect's own failure is this cast's; the end
+    // of a channel or a cancel is not.
+    if (cast.landed && (event.opcode !== "SMSG_CAST_FAILED" || failed.reason === "interrupted")) return;
     this.pendingCasts.delete(failed.spellId);
+    if (noRoom) {
+      const words = `the server refused the item it makes: ${inventoryResultText(item.result) ?? `inventory result ${item.result}`}`;
+      this.tallyActionHint(cast.origin, "castSpell", "no_room", castFailedHint(this.state, cast, "dont_report", "dont_report", undefined, words));
+      return;
+    }
     const status = failed.reason ?? `code_${failed.result}`;
     // The cast bar as the failure found it: a refusal leaves a running cast
     // standing, and the interrupt's own SMSG_SPELL_FAILURE, which clears it,
@@ -7006,7 +7166,7 @@ export class WrathClient {
           ? notReadyDetail(this.state, cast.spellId, event.ts, this.ownCastAt.get(cast.spellId), this.lastOwnCast)
           : undefined;
       const cls = status === "caster_dead" ? BY_DEATH : undefined;
-      this.tallyActionHint(cast.origin, "castSpell", status, castFailedHint(this.state, cast, status, status, undefined, said), undefined, cls);
+      this.tallyActionHint(cast.origin, "castSpell", status, castFailedHint(this.state, cast, status, status, undefined, said, failed), undefined, cls);
       return;
     }
     // An interrupt names no cause on the wire: the core answers every
@@ -7126,6 +7286,16 @@ export class WrathClient {
    */
   private async useGameObject(guid: string, judgeReach: boolean): Promise<InteractResult> {
     if (this.isChest(guid)) {
+      const gather = this.gatherSkillOf(guid);
+      if (gather !== undefined) {
+        return {
+          ok: false,
+          status: "chest",
+          hint:
+            `this is gathered with ${gather.name ?? `skill ${gather.skillId}`}, and the server ignores CMSG_GAMEOBJ_USE on it: ` +
+            "call lootCorpse(guid) instead, which casts your gathering spell at it, waits for the window and empties it",
+        };
+      }
       return {
         ok: false,
         status: "chest",
@@ -7191,6 +7361,108 @@ export class WrathClient {
   /** Whether the state cache knows `guid` as a chest-type game object. */
   private isChest(guid: string): boolean {
     return this.state.units({ type: "gameObject" }).some((u) => u.guid === guid && u.goType === "chest");
+  }
+
+  /** The gathering skill a node's lock asks (herbalism, mining), or undefined for any other object. */
+  private gatherSkillOf(guid: string): RequiredSkill | undefined {
+    const key = guidKey(guid);
+    const needs = this.state.units({ type: "gameObject" }).find((u) => u.guid === key)?.requiresSkill;
+    return needs !== undefined && needs.skillId in GATHER_SPELLS ? needs : undefined;
+  }
+
+  /**
+   * Gather a node as a client's right-click does: the gathering spell in the
+   * book, cast at it, and the loot window its landing opens. A refusal comes
+   * back in the words `castSpell`'s hint has for it. `empty` is a cast that
+   * landed and opened nothing.
+   */
+  private async gatherNode(
+    guid: string,
+    needs: RequiredSkill,
+    since: number | undefined,
+    timeout: number,
+  ): Promise<{ window: StreamEvent } | { empty: true } | { failed: number | undefined; hint: string }> {
+    const spellId = GATHER_SPELLS[needs.skillId]!.find((id) => this.state.spell(id) !== undefined);
+    if (spellId === undefined) {
+      return { failed: undefined, hint: `${this.state.nearby.get(guid)?.name?.value ?? "the node"}: ${gatherNeeds(this.state, needs)}; nothing was sent` };
+    }
+    await this.dispatchCast(spellId, guid);
+    const isWindow = (e: StreamEvent): boolean => isEvent(e, "SMSG_LOOT_RESPONSE") && guidKey((e.data as LootResponseData).guid) === guid;
+    const isRefusal = (e: StreamEvent): boolean =>
+      isEvent(e, "SMSG_CAST_FAILED") && (e.data as CastFailedData).spellId === spellId;
+    const ours = (e: StreamEvent, from: number | undefined): boolean => (from === undefined || e.seq > from) && !isDecodeError(e.data);
+    const landed = (e: StreamEvent): boolean =>
+      isEvent(e, "SMSG_SPELL_GO") &&
+      (e.data as SpellGoData).spellId === spellId &&
+      guidKey((e.data as SpellGoData).casterGuid) === this.state.self.guid;
+    let verdict = await this.waitEvent((e) => ours(e, since) && (isWindow(e) || isRefusal(e) || landed(e)), {
+      timeout,
+      ...(since === undefined ? {} : { sinceSeq: since, includeBuffered: true }),
+      description: `the loot window or the cast verdict for ${this.state.spell(spellId)?.name ?? "the gathering spell"} (${spellId}) on ${guid}`,
+    });
+    if (landed(verdict)) {
+      const from = verdict.seq;
+      try {
+        verdict = await this.waitEvent((e) => ours(e, from) && (isWindow(e) || isRefusal(e)), {
+          timeout: GATHER_WINDOW_MS,
+          sinceSeq: from,
+          includeBuffered: true,
+        });
+      } catch (e) {
+        if (!(e instanceof EventTimeoutError)) throw e;
+        return { empty: true };
+      }
+    }
+    if (isWindow(verdict)) return { window: verdict };
+    const d = verdict.data as CastFailedData;
+    const cast: PendingCast = { spellId, targetGuid: guid, sinceSeq: since, sentAt: 0, origin: undefined, expiresAt: 0 };
+    const reason = d.reason ?? `code_${d.result}`;
+    return { failed: d.result, hint: castFailedHint(this.state, cast, reason, reason, undefined, undefined, d) };
+  }
+
+  /**
+   * The loot window a spell or a bobber opened on `id`, or is about to. Such a
+   * window never answers `CMSG_LOOT`: the server drops it for an object or an
+   * item, and on a corpse being skinned it ends the cast. So a cast of ours
+   * still running at `id` is waited out, and an object's or an item's window
+   * is awaited; that cast's refusal comes back as one. Undefined when `id` is
+   * a corpse to loot as usual.
+   */
+  private async openedWindow(id: string, since: number | undefined, timeout: number): Promise<StreamEvent | { failed: number; hint: string } | undefined> {
+    const now = (): StreamEvent | undefined => {
+      const open = this.state.lastLoot();
+      if (open === undefined || open.guid !== id) return undefined;
+      if (open.lootType === LOOT_TYPE_CORPSE && !this.isChest(id)) return undefined;
+      const data = { guid: open.guid, lootType: open.lootType, gold: open.gold, items: open.items };
+      return { seq: open.seq, ts: open.ts, opcode: "SMSG_LOOT_RESPONSE", opcodeId: 0x160, data } as unknown as StreamEvent;
+    };
+    const open = now();
+    if (open !== undefined) return open;
+    const running = [...this.pendingCasts.values()].find(
+      (c) => !c.landed && c.expiresAt > Date.now() && ((c.targetGuid !== undefined && guidKey(c.targetGuid) === id) || c.targetItem?.guid === id),
+    );
+    const type = this.state.nearby.get(id)?.objectType?.value;
+    const usable = (type === "gameObject" && !this.isChest(id)) || type === "item";
+    if (running === undefined && !usable) return undefined;
+    const spellId = running?.spellId;
+    try {
+      const e = await this.waitEvent(
+        (e) =>
+          (since === undefined || e.seq > since) &&
+          !isDecodeError(e.data) &&
+          ((isEvent(e, "SMSG_LOOT_RESPONSE") && guidKey((e.data as LootResponseData).guid) === id) ||
+            (isEvent(e, "SMSG_CAST_FAILED") && (e.data as CastFailedData).spellId === spellId)),
+        { timeout: running === undefined ? Math.min(timeout, OPENED_WINDOW_MS) : timeout },
+      );
+      if (e.opcode === "SMSG_LOOT_RESPONSE" || running === undefined) return e;
+      const d = e.data as CastFailedData;
+      const reason = d.reason ?? `code_${d.result}`;
+      return { failed: d.result, hint: castFailedHint(this.state, running, reason, reason, undefined, undefined, d) };
+    } catch (e) {
+      if (!(e instanceof EventTimeoutError)) throw e;
+      if (running !== undefined) return undefined;
+      throw new EventTimeoutError(e.timeoutMs, `the loot window (SMSG_LOOT_RESPONSE): none opened; ${lootSilenceNote(this.state, id)}`);
+    }
   }
 
   /**
@@ -11106,13 +11378,25 @@ export class WrathClient {
       try {
         const chest = this.isChest(id);
         let first: StreamEvent;
-        // A window already open on this chest (a rogue's Pick Lock cast at
-        // it, a key used on it by hand) is emptied as it stands, nothing cast:
-        // an Opening spell at a chest flagged locked would be refused.
-        const open = chest ? this.state.lastLoot() : undefined;
-        const openEvent = open !== undefined && open.guid === id ? this.events.recent().find((e) => e.seq === open.seq) : undefined;
-        if (open !== undefined && openEvent !== undefined) {
-          first = { ...openEvent, data: { ...(openEvent.data as LootResponseData), gold: open.gold, items: open.items } };
+        // A window already open on it (a rogue's Pick Lock, a key used by
+        // hand, a skinned corpse, a landed fish, a disenchanted item) is
+        // emptied as it stands, nothing cast and no `CMSG_LOOT` sent.
+        const gather = this.gatherSkillOf(id);
+        const openEvent = await this.openedWindow(id, sinceSeq, timeout);
+        if (openEvent !== undefined && "failed" in openEvent) {
+          return { ok: false, status: "not_opened", gold: 0, items: [], reason: openEvent.failed, hint: openEvent.hint };
+        }
+        const byHand = openEvent !== undefined || chest;
+        if (openEvent !== undefined) {
+          first = openEvent;
+        } else if (gather !== undefined) {
+          const got = await this.gatherNode(id, gather, sinceSeq, timeout);
+          if ("empty" in got) return { ok: false, status: "empty", gold: 0, items: [] };
+          if ("failed" in got) {
+            this.noteActionHint("lootCorpse", "not_opened", got.hint);
+            return { ok: false, status: "not_opened", gold: 0, items: [], ...(got.failed === undefined ? {} : { reason: got.failed }), hint: got.hint };
+          }
+          first = got.window;
         } else if (chest) {
           const opened = await this.openChest(id, sinceSeq, timeout);
           if ("locked" in opened) {
@@ -11181,7 +11465,7 @@ export class WrathClient {
         }
         // The module's auto-loot replay rides on `loot_all`, which a chest
         // never goes through; the client's sequence is sent from here.
-        const out = await this.emptyLootWindow(first, response, stored, timeout, chest ? id : undefined, refusals);
+        const out = await this.emptyLootWindow(first, response, stored, timeout, byHand ? id : undefined, refusals);
         if (out.status === "none_stored") this.noteActionHint("lootCorpse", "none_stored", out.hint);
         return out;
       } finally {
@@ -11996,7 +12280,15 @@ export class WrathClient {
         },
       );
       if (event.opcode === "SMSG_TRAINER_BUY_SUCCEEDED") {
-        return { ok: true, status: "learned", spellId };
+        // What it taught arrives before the verdict. A profession's rank
+        // teaches spells of other ids, the ones there are to cast.
+        const learned = this.events
+          .recent()
+          .filter((e) => (sinceSeq === undefined || e.seq > sinceSeq) && e.seq < event.seq && !isDecodeError(e.data))
+          .filter((e) => isEvent(e, "SMSG_LEARNED_SPELL") || isEvent(e, "SMSG_SUPERCEDED_SPELL"))
+          .map((e) => (e.data as LearnedSpellData).spellId);
+        const others = [...new Set(learned)].filter((id) => id !== spellId).map((id) => ({ spellId: id, name: this.state.spell(id)?.name }));
+        return { ok: true, status: "learned", spellId, ...(others.length === 0 ? {} : { learned: others }) };
       }
       const reason = (event.data as TrainerBuyFailedData).reason;
       const named = TRAINER_BUY_FAIL_HINTS[reason];
@@ -12757,6 +13049,10 @@ export class WrathClient {
  * so every other member is the caller's surface.
  */
 export const CLIENT_PLUMBING: ReadonlySet<string> = new Set([
+  "gatherNode",
+  "gatherSkillOf",
+  "noteGoneNode",
+  "openedWindow",
   "action",
   // Operator-only (module/PROTOCOL.md "Authentication"): a snippet's own
   // credential is refused on these, so the model is not shown them.

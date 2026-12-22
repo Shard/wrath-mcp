@@ -46,6 +46,7 @@ import {
   type InitialSpellsData,
   type ItemQueryResponseData,
   type ListInventoryData,
+  type KnownSpellData,
   type LootItemData,
   type LootResponseData,
   type LootRemovedData,
@@ -1519,9 +1520,77 @@ export interface KnownSpell {
   readonly spellId: number;
   readonly rank: number | undefined;
   readonly name: string | undefined;
+  /** What casting it takes and makes, for a spell that has any of it (a profession's recipe, a gathering spell). */
+  readonly recipe?: SpellRecipe;
   readonly seq: number;
   readonly ts: number;
 }
+
+/**
+ * A recipe as the client's tradeskill window shows it. Item names are absent
+ * until the item's template has answered; `have` counts what you carry now.
+ */
+export interface SpellRecipe {
+  /** Consumed by one cast. */
+  readonly reagents?: readonly { readonly itemId: number; readonly name: string | undefined; readonly count: number; readonly have: number }[];
+  /** Tools it needs carried and does not consume ("mining pick"). */
+  readonly tools?: readonly string[];
+  /** The object it must be cast beside ("forge", "anvil", "cooking fire"). */
+  readonly near?: string;
+  readonly creates?: { readonly itemId: number; readonly name: string | undefined; readonly count: number; readonly maxCount?: number };
+  /** The profession's skill line id (`state.skill(id)`). */
+  readonly skillId?: number;
+  /** The skill values its name turns yellow and gray at: from gray on, casting it teaches nothing. */
+  readonly yellowAt?: number;
+  readonly grayAt?: number;
+}
+
+/** The recipe facts of a spellbook row, as the module served them. */
+type RecipeFacts = Pick<
+  KnownSpellData,
+  "reagents" | "toolItems" | "toolCategories" | "spellFocus" | "creates" | "skillId" | "yellowAt" | "grayAt"
+>;
+
+/** A spellbook row as held: `spells()` joins its recipe to names and counts when read. */
+type BookRow = Omit<KnownSpell, "recipe"> & { readonly facts: RecipeFacts | undefined };
+
+function recipeFactsOf(d: RecipeFacts): RecipeFacts | undefined {
+  const { reagents, toolItems, toolCategories, spellFocus, creates, skillId, yellowAt, grayAt } = d;
+  const facts = { reagents, toolItems, toolCategories, spellFocus, creates, skillId, yellowAt, grayAt };
+  // The skill line alone says nothing of a recipe (a racial's row has one).
+  const { skillId: _line, ...rest } = facts;
+  return Object.values(rest).some((v) => v !== undefined) ? facts : undefined;
+}
+
+/**
+ * The tool categories recipes ask for (the core's `TotemCategory` enum), in
+ * words; one with no word here reads "tool category <id>".
+ */
+const TOOL_CATEGORY_WORDS: Readonly<Record<number, string>> = {
+  6: "runed copper rod",
+  7: "runed silver rod",
+  8: "runed golden rod",
+  9: "runed truesilver rod",
+  10: "runed arcanite rod",
+  12: "philosopher's stone",
+  14: "arclight spanner",
+  15: "gyromatic micro-adjustor",
+  41: "runed fel iron rod",
+  62: "runed adamantite rod",
+  63: "runed eternium rod",
+  121: "virtuoso inking set",
+  162: "blacksmith hammer",
+  165: "mining pick",
+  166: "skinning knife",
+  190: "runed titanium rod",
+};
+
+export function toolCategoryName(id: number): string {
+  return TOOL_CATEGORY_WORDS[id] ?? `tool category ${id}`;
+}
+
+/** The common objects recipes are cast beside, by spell focus id; any other reads "spell focus <id>" until one is seen. */
+const SPELL_FOCUS_WORDS: Readonly<Record<number, string>> = { 1: "anvil", 3: "forge", 4: "cooking fire", 663: "alchemy lab", 883: "moonwell" };
 
 /**
  * A cooldown the server announced. `readyAt` is epoch ms, computed from the
@@ -1608,10 +1677,23 @@ export interface GameObjectInfo {
    * any other type, or when the answer carried no data.
    */
   readonly autoCloseMs?: number;
+  /** A spell-focus object's (a forge, a fire): the focus id recipes name, and its reach in yards. */
+  readonly focus?: { readonly id: number; readonly reach: number };
+  /** The skill its lock asks, as the tooltip shows it (a herb, a vein, a lockpick). */
+  readonly requiresSkill?: RequiredSkill;
+}
+
+/** The skill a game object's lock asks: "Requires Herbalism", and the value. */
+export interface RequiredSkill {
+  readonly skillId: number;
+  readonly name: string | undefined;
+  readonly value: number;
 }
 
 /** `GAMEOBJECT_TYPE_DOOR` and `GAMEOBJECT_TYPE_BUTTON`, whose template data holds the auto-close time at index 2. */
 const AUTO_CLOSE_TYPES: ReadonlySet<number> = new Set([0, 1]);
+/** `GAMEOBJECT_TYPE_SPELL_FOCUS`: data 0 is the focus id, data 1 its reach. */
+const GO_TYPE_SPELL_FOCUS = 8;
 
 /**
  * The core's `GameobjectTypes` enum (SharedDefines.h, 3.3.5a), by value. A
@@ -1901,6 +1983,17 @@ export interface UnitView {
    * units and players, and for a game object neither has described yet.
    */
   readonly goType: GameObjectTypeName | undefined;
+  /**
+   * Game objects only, present when its lock asks a skill: which and how much
+   * of it. A herb asks Herbalism and a vein Mining, which is what tells them
+   * from any other `chest`; `sdk.lootCorpse(guid)` gathers one.
+   */
+  readonly requiresSkill?: RequiredSkill;
+  /**
+   * A fishing bobber only: true while a fish is on the line, a few seconds in
+   * which `sdk.interact(guid)` lands it. Before that a use loses the cast.
+   */
+  readonly hooked?: boolean;
   /**
    * Doors and buttons only: `true` while it stands open (a button pressed),
    * `false` while shut — the object's state as every client in range is sent
@@ -2592,7 +2685,7 @@ export class StateCache {
    * `SMSG_REMOVED_SPELL` and `SMSG_SUPERCEDED_SPELL`. Empty until login has
    * served the book: empty means unobserved, not "knows nothing".
    */
-  private readonly spellBook = new Map<number, KnownSpell>();
+  private readonly spellBook = new Map<number, BookRow>();
 
   /**
    * spellId -> its Spell.dbc name, for every id a spellbook packet has named:
@@ -3162,12 +3255,63 @@ export class StateCache {
    * arrived (it is sent during login, before the world is entered).
    */
   spells(): KnownSpell[] {
-    return [...this.spellBook.values()].sort((a, b) => a.spellId - b.spellId);
+    const have = this.carriedCounts();
+    return [...this.spellBook.values()].sort((a, b) => a.spellId - b.spellId).map((row) => this.knownSpell(row, have));
   }
 
   /** One spellbook row by id, or `undefined` when the character does not know it. */
   spell(spellId: number): KnownSpell | undefined {
-    return this.spellBook.get(spellId);
+    const row = this.spellBook.get(spellId);
+    return row === undefined ? undefined : this.knownSpell(row, this.carriedCounts());
+  }
+
+  /** itemId -> how many the bags hold. */
+  private carriedCounts(): Map<number, number> {
+    const out = new Map<number, number>();
+    for (const i of this.bag().items) if (i.itemId !== undefined) out.set(i.itemId, (out.get(i.itemId) ?? 0) + (i.count ?? 1));
+    return out;
+  }
+
+  /** A spellbook row as it is read, its recipe joined to the item names and the bags as they are now. */
+  private knownSpell({ facts, ...row }: BookRow, have: ReadonlyMap<number, number>): KnownSpell {
+    if (facts === undefined) return row;
+    const nameOf = (itemId: number): string | undefined => this.items.get(itemId)?.value.name;
+    const tools = [
+      ...(facts.toolItems ?? []).map((id) => nameOf(id) ?? `item ${id}`),
+      ...(facts.toolCategories ?? []).map(toolCategoryName),
+    ];
+    const { creates } = facts;
+    return {
+      ...row,
+      recipe: {
+        ...(facts.reagents === undefined
+          ? {}
+          : { reagents: facts.reagents.map((r) => ({ itemId: r.itemId, name: nameOf(r.itemId), count: r.count, have: have.get(r.itemId) ?? 0 })) }),
+        ...(tools.length === 0 ? {} : { tools }),
+        ...(facts.spellFocus === undefined ? {} : { near: this.spellFocusName(facts.spellFocus) }),
+        ...(creates === undefined
+          ? {}
+          : {
+              creates: {
+                itemId: creates.itemId,
+                name: nameOf(creates.itemId),
+                count: creates.count,
+                ...(creates.maxCount === undefined ? {} : { maxCount: creates.maxCount }),
+              },
+            }),
+        ...(facts.skillId === undefined ? {} : { skillId: facts.skillId }),
+        ...(facts.yellowAt === undefined ? {} : { yellowAt: facts.yellowAt }),
+        ...(facts.grayAt === undefined ? {} : { grayAt: facts.grayAt }),
+      },
+    };
+  }
+
+  /** What a spell focus id is called: the common ones by word, any other by an object seen to be one. */
+  spellFocusName(id: number): string {
+    const word = SPELL_FOCUS_WORDS[id];
+    if (word !== undefined) return word;
+    for (const g of this.gameObjects.values()) if (g.value.focus?.id === id) return g.value.name;
+    return `spell focus ${id}`;
   }
 
   /**
@@ -4178,7 +4322,7 @@ export class StateCache {
         const d = event.data as InitialSpellsData;
         this.spellBook.clear();
         for (const row of d.spells) {
-          this.spellBook.set(row.spellId, { spellId: row.spellId, rank: row.rank, name: row.name, seq: event.seq, ts: event.ts });
+          this.spellBook.set(row.spellId, { spellId: row.spellId, rank: row.rank, name: row.name, facts: recipeFactsOf(row), seq: event.seq, ts: event.ts });
           if (row.name !== undefined) this.spellNamesSeen.set(row.spellId, row.name);
         }
         for (const cd of d.cooldowns) {
@@ -4196,7 +4340,7 @@ export class StateCache {
       }
       case "SMSG_LEARNED_SPELL": {
         const d = event.data as LearnedSpellData;
-        this.spellBook.set(d.spellId, { spellId: d.spellId, rank: d.rank, name: d.name, seq: event.seq, ts: event.ts });
+        this.spellBook.set(d.spellId, { spellId: d.spellId, rank: d.rank, name: d.name, facts: recipeFactsOf(d), seq: event.seq, ts: event.ts });
         if (d.name !== undefined) this.spellNamesSeen.set(d.spellId, d.name);
         return;
       }
@@ -4208,7 +4352,7 @@ export class StateCache {
       case "SMSG_SUPERCEDED_SPELL": {
         const d = event.data as SupersededSpellData;
         this.spellBook.delete(d.supersededSpellId);
-        this.spellBook.set(d.spellId, { spellId: d.spellId, rank: d.rank, name: d.name, seq: event.seq, ts: event.ts });
+        this.spellBook.set(d.spellId, { spellId: d.spellId, rank: d.rank, name: d.name, facts: recipeFactsOf(d), seq: event.seq, ts: event.ts });
         if (d.name !== undefined) {
           this.spellNamesSeen.set(d.spellId, d.name);
           this.spellNamesSeen.set(d.supersededSpellId, d.name);
@@ -4796,6 +4940,10 @@ export class StateCache {
             displayId: d.displayId,
             castBarCaption: d.castBarCaption === undefined || d.castBarCaption === "" ? undefined : d.castBarCaption,
             ...(d.type !== undefined && AUTO_CLOSE_TYPES.has(d.type) && d.data?.[2] !== undefined ? { autoCloseMs: d.data[2] } : {}),
+            ...(d.type === GO_TYPE_SPELL_FOCUS && d.data !== undefined ? { focus: { id: d.data[0] ?? 0, reach: d.data[1] ?? 0 } } : {}),
+            ...(d.lockSkills?.[0] !== undefined
+              ? { requiresSkill: { skillId: d.lockSkills[0].skillId, name: d.lockSkills[0].name, value: d.lockSkills[0].value } }
+              : {}),
           },
           seq: event.seq,
           ts: event.ts,
@@ -5262,7 +5410,7 @@ export class StateCache {
     const reactionOf = this.reactionReader();
     for (const obj of this.nearby.values()) {
       if (superseded.has(obj.guid)) continue;
-      const view = toUnitView(obj, from, this.creatures, now, reactionOf);
+      const view = toUnitView(obj, from, this.creatures, this.gameObjects, now, reactionOf);
       if (view === undefined) continue;
 
       if (!passesUnitFilter(view, obj, f)) continue;
@@ -5392,7 +5540,7 @@ export class StateCache {
       if (predicate && !predicate(obj)) continue;
       // The answer is a `units()` row, so what `units()` leaves out — items
       // and containers, our own inventory — is never an answer here either.
-      const view = toUnitView(obj, from, this.creatures, now, reactionOf);
+      const view = toUnitView(obj, from, this.creatures, this.gameObjects, now, reactionOf);
       if (view === undefined) continue;
       if (criteria && !passesUnitFilter(view, obj, criteria)) continue;
       const d2 = (p.x - from.x) ** 2 + (p.y - from.y) ** 2 + (p.z - from.z) ** 2;
@@ -6090,6 +6238,7 @@ function toUnitView(
   obj: NearbyObject,
   from: UnitPosition | undefined,
   creatures: ReadonlyMap<number, Observed<CreatureInfo>>,
+  gameObjects: ReadonlyMap<number, Observed<GameObjectInfo>>,
   now: number,
   reactionOf: (obj: NearbyObject) => UnitReaction | undefined,
 ): UnitView | undefined {
@@ -6124,6 +6273,7 @@ function toUnitView(
     questGiverStatus: obj.questGiver?.value,
     roles: npcRolesOf(obj.fields.get("npcFlags")?.value),
     goType: goTypeOf(obj),
+    ...gatherFactsOf(obj, gameObjects),
     open: openOf(obj),
     docked: obj.transport?.value.docked,
     reaction: type === "unit" || type === "player" ? reactionOf(obj) : undefined,
@@ -6269,6 +6419,17 @@ function goTypeOf(obj: NearbyObject): GameObjectTypeName | undefined {
   if (obj.objectType?.value !== "gameObject") return undefined;
   const own = obj.fields.get("goType")?.value;
   return own === undefined ? undefined : gameObjectTypeName(own);
+}
+
+/** `UnitView.requiresSkill` and `hooked`: a bobber's state turns `GO_STATE_ACTIVE` (0) when a fish bites. */
+function gatherFactsOf(
+  obj: NearbyObject,
+  gameObjects: ReadonlyMap<number, Observed<GameObjectInfo>>,
+): Pick<UnitView, "requiresSkill" | "hooked"> {
+  if (obj.objectType?.value !== "gameObject") return {};
+  if (goTypeOf(obj) === "fishingnode") return { hooked: obj.fields.get("goState")?.value === 0 };
+  const requiresSkill = obj.entry === undefined ? undefined : gameObjects.get(obj.entry.value)?.value.requiresSkill;
+  return requiresSkill === undefined ? {} : { requiresSkill };
 }
 
 /** A door's or a button's `open` (`UnitView.open`): its `goState` anything but `GO_STATE_READY` (1). */
