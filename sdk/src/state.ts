@@ -1551,7 +1551,7 @@ export interface KnownSpell {
 
 /**
  * A recipe as the client's tradeskill window shows it. Item names are absent
- * until the item's template has answered; `have` counts what you carry now.
+ * until the item's template has answered (`StateCache.spell` asks for it); `have` counts what you carry now.
  */
 export interface SpellRecipe {
   /** Consumed by one cast. */
@@ -3240,7 +3240,7 @@ export class StateCache {
     if (!slots) return [];
     return [...slots.values()]
       .sort((a, b) => a.slot - b.slot)
-      .map((a) => (a.name !== undefined ? a : { ...a, name: this.spell(a.spellId)?.name }));
+      .map((a) => (a.name !== undefined ? a : { ...a, name: this.bookSpell(a.spellId)?.name }));
   }
 
   /**
@@ -3293,7 +3293,8 @@ export class StateCache {
 
   /**
    * The spellbook as the server served it: every spell id the character
-   * knows in its active spec, by id. Empty until `SMSG_INITIAL_SPELLS` has
+   * knows in its active spec, by id. It never asks for item names, for a
+   * snapshot, the session record and a program's loop all read it whole. Empty until `SMSG_INITIAL_SPELLS` has
    * arrived (it is sent during login, before the world is entered).
    */
   spells(): KnownSpell[] {
@@ -3301,8 +3302,30 @@ export class StateCache {
     return [...this.spellBook.values()].sort((a, b) => a.spellId - b.spellId).map((row) => this.knownSpell(row, have));
   }
 
-  /** One spellbook row by id, or `undefined` when the character does not know it. */
+  /**
+   * One spellbook row by id, or `undefined` when the character does not know
+   * it. Reading a recipe asks the server for the names of its items the cache
+   * has not seen (`onRecipeRead`), so the first read may hold ids alone.
+   */
   spell(spellId: number): KnownSpell | undefined {
+    const unnamed = this.unnamedRecipeItems(spellId);
+    if (unnamed.length > 0) this.onRecipeRead?.(unnamed);
+    return this.bookSpell(spellId);
+  }
+
+  /** Told the items a recipe read left without a name; the client asks for them. The cache itself sends nothing. */
+  onRecipeRead: ((itemIds: readonly number[]) => void) | undefined;
+
+  /** The items of a spell's recipe whose template has not been served. */
+  unnamedRecipeItems(spellId: number): number[] {
+    const facts = this.spellBook.get(spellId)?.facts;
+    if (facts === undefined) return [];
+    const ids = [...(facts.reagents ?? []).map((r) => r.itemId), ...(facts.toolItems ?? []), ...(facts.creates === undefined ? [] : [facts.creates.itemId])];
+    return [...new Set(ids)].filter((id) => !this.items.has(id));
+  }
+
+  /** `spell()` for the SDK's own use, asking nothing: a label or a check of the book is not a reader of its recipe. */
+  bookSpell(spellId: number): KnownSpell | undefined {
     const row = this.spellBook.get(spellId);
     return row === undefined ? undefined : this.knownSpell(row, this.carriedCounts());
   }

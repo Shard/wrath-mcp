@@ -2050,6 +2050,9 @@ const spellRecipeFields = {
   grayAt: z.number().optional(),
 };
 
+/** The names of those fields, for a reader of a book event that leaves them to `state.spell()`. */
+export const SPELL_RECIPE_FIELDS: ReadonlySet<string> = new Set(Object.keys(spellRecipeFields));
+
 /**
  * One spellbook row. `rank` and `name` are what a client reads from its own
  * Spell.dbc for the id (1 / absent for an unranked or unknown spell); the

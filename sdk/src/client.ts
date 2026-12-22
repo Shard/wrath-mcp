@@ -3926,7 +3926,7 @@ function castFailedHint(
 ): string {
   cause = aimedCause(cast, cause);
   if (cause === "bad_targets") cause = badTargetsCause(state, cast);
-  const spell = state.spell(cast.spellId)?.name;
+  const spell = state.bookSpell(cast.spellId)?.name;
   const label = spell === undefined ? `spell ${cast.spellId}` : `${spell} (${cast.spellId})`;
   let on = "";
   if (cast.targetGuid !== undefined) {
@@ -3959,6 +3959,12 @@ function castFailedHint(
   return `${label}${on}: ${meaning ?? "the server refused it"}${broken}`;
 }
 
+/** How many item names `state.spell()` reads may have asked for and not heard: under the rate limiter's burst with room for play. */
+const ITEM_ASKS_OPEN = 12;
+
+/** After this long an unanswered item query may be sent again. */
+const ITEM_ASK_AGAIN_MS = 10_000;
+
 /** Fishing, every rank. */
 const FISHING_SPELLS: ReadonlySet<number> = new Set([7620, 7731, 7732, 18248, 33095, 51294]);
 
@@ -3970,7 +3976,7 @@ const FISHING_SPELLS: ReadonlySet<number> = new Set([7620, 7731, 7732, 18248, 33
 function craftRefusal(state: StateCache, cast: PendingCast, reason: string, named: Partial<CastFailedData>): string | undefined {
   const itemName = (id: number): string => state.items.get(id)?.value.name ?? `item ${id}`;
   if (reason === "reagents") {
-    const short = state.spell(cast.spellId)?.recipe?.reagents?.filter((r) => r.have < r.count) ?? [];
+    const short = state.bookSpell(cast.spellId)?.recipe?.reagents?.filter((r) => r.have < r.count) ?? [];
     if (short.length > 0) return `you are short of ${short.map((r) => `${r.name ?? `item ${r.itemId}`} (needs ${r.count}, you carry ${r.have})`).join(" and ")}`;
     return named.missingItem === undefined ? undefined : `you are short of ${itemName(named.missingItem)}`;
   }
@@ -4084,7 +4090,7 @@ function notReadyDetail(
   const seen: string[] = [];
   if (lastGo !== undefined && lastGo <= now) seen.push(`it last went off ${fmtSpan(now - lastGo)} ago`);
   if (lastAny !== undefined && lastAny.spellId !== spellId && lastAny.ts <= now && now - lastAny.ts <= GLOBAL_COOLDOWN_MAX_MS) {
-    seen.push(`${state.spell(lastAny.spellId)?.name ?? `spell ${lastAny.spellId}`} went off ${fmtSpan(now - lastAny.ts)} ago`);
+    seen.push(`${state.bookSpell(lastAny.spellId)?.name ?? `spell ${lastAny.spellId}`} went off ${fmtSpan(now - lastAny.ts)} ago`);
   }
   return seen.length === 0 ? undefined : `${CAST_FAILURE_MEANING.not_ready} (${seen.join("; ")})`;
 }
@@ -6002,6 +6008,7 @@ export class WrathClient {
       secret: options.secret,
     });
     this.state = new StateCache(options.state ?? {});
+    this.state.onRecipeRead = (ids) => this.askForNames(ids);
     // Registered before the socket opens, so the cache sees every frame. The
     // cache first: the client-parity queries read what each event left in it.
     this.events.onAny((event: StreamEvent) => this.state.apply(event));
@@ -6963,7 +6970,7 @@ export class WrathClient {
     const sentAt = Date.now();
     const ack = await this.trackedCast(spellId, guid, aim, false);
     const end = await this.openingCastEnd(spellId, guid, sinceSeq);
-    const spell = this.state.spell(spellId)?.name;
+    const spell = this.state.bookSpell(spellId)?.name;
     const out = this.openingAnswer("castSpell", ack, end, spell === undefined ? `spell ${spellId}` : `${spell} (${spellId})`, spellId, guid, sentAt);
     // No item was used, so no item refusal is heard (`openingCastEnd`).
     return out as (ActionResponse & OpenedFields) | OpeningCastFailed;
@@ -7179,6 +7186,11 @@ export class WrathClient {
       expiresAt: Date.now() + CAST_VERDICT_MS,
       origin: this.originOf?.(),
     };
+    // Ahead of the cast, whose refusal names the reagents short: the server
+    // answers a session's packets in order, so the names are in the cache by
+    // the time it is told, and nothing waits for them.
+    const unnamed = this.state.unnamedRecipeItems(spellId);
+    if (unnamed.length > 0) await Promise.all(unnamed.map((id) => this.askItemName(id)));
     if (watch) this.pendingCasts.set(spellId, cast);
     try {
       return await this.dispatchCast(spellId, targetGuid, aim);
@@ -7196,6 +7208,32 @@ export class WrathClient {
         throw new Error(`castSpell locked: ${hint}`);
       }
       throw err;
+    }
+  }
+
+  /** Items asked after and not yet answered, and when: each is asked for once in `ITEM_ASK_AGAIN_MS`. */
+  private readonly askedItems = new Map<number, number>();
+
+  /** The client's own query for an item it has not cached. A failure is dropped: the id stands in for the name. */
+  private async askItemName(itemId: number): Promise<void> {
+    const now = Date.now();
+    if (now - (this.askedItems.get(itemId) ?? -Infinity) < ITEM_ASK_AGAIN_MS) return;
+    this.askedItems.set(itemId, now);
+    await this.raw("CMSG_ITEM_QUERY_SINGLE", [{ u32: itemId }]).catch(() => {});
+  }
+
+  /**
+   * Ask for the names a `state.spell()` read left out, a few at a time: past
+   * `ITEM_ASKS_OPEN` unanswered the rest are left for a later read, so a
+   * program that walks a crafter's whole book does not send a query for each
+   * of its thousand items.
+   */
+  private askForNames(itemIds: readonly number[]): void {
+    const now = Date.now();
+    for (const [id, at] of this.askedItems) if (this.state.items.has(id) || now - at >= ITEM_ASK_AGAIN_MS) this.askedItems.delete(id);
+    for (const id of itemIds) {
+      if (this.askedItems.size >= ITEM_ASKS_OPEN) return;
+      void this.askItemName(id);
     }
   }
 
@@ -7218,7 +7256,7 @@ export class WrathClient {
     // never asks our spellbook: the unit's UNIT_FIELD_CHARMEDBY names us.
     const self = this.state.self.guid;
     const driving = self !== undefined && [...this.state.nearby.values()].some((o) => o.charmedByGuid?.value === self);
-    if (book.length > 0 && this.state.spell(spellId) === undefined && !atObject && !driving) {
+    if (book.length > 0 && this.state.bookSpell(spellId) === undefined && !atObject && !driving) {
       // Another rank of it may be what the book holds: the core keeps only
       // the highest rank of most spells active (Player::addSpell), and only
       // active ranks are served. Said, never cast in its place.
@@ -7560,7 +7598,7 @@ export class WrathClient {
     since: number | undefined,
     timeout: number,
   ): Promise<{ window: StreamEvent } | { empty: true } | { failed: number | undefined; hint: string }> {
-    const spellId = GATHER_SPELLS[needs.skillId]!.find((id) => this.state.spell(id) !== undefined);
+    const spellId = GATHER_SPELLS[needs.skillId]!.find((id) => this.state.bookSpell(id) !== undefined);
     if (spellId === undefined) {
       return { failed: undefined, hint: `${this.state.nearby.get(guid)?.name?.value ?? "the node"}: ${gatherNeeds(this.state, needs)}; nothing was sent` };
     }
@@ -7576,7 +7614,7 @@ export class WrathClient {
     let verdict = await this.waitEvent((e) => ours(e, since) && (isWindow(e) || isRefusal(e) || landed(e)), {
       timeout,
       ...(since === undefined ? {} : { sinceSeq: since, includeBuffered: true }),
-      description: `the loot window or the cast verdict for ${this.state.spell(spellId)?.name ?? "the gathering spell"} (${spellId}) on ${guid}`,
+      description: `the loot window or the cast verdict for ${this.state.bookSpell(spellId)?.name ?? "the gathering spell"} (${spellId}) on ${guid}`,
     });
     if (landed(verdict)) {
       const from = verdict.seq;
@@ -9473,7 +9511,7 @@ export class WrathClient {
   async petDismiss(): Promise<PetActionResult> {
     const pet = this.petGuidOrRefuse("petDismiss");
     if ("refusal" in pet) return pet.refusal;
-    if (this.state.spell(2641) !== undefined) {
+    if (this.state.bookSpell(2641) !== undefined) {
       const ack = await this.dispatchCast(2641, undefined);
       return { ok: true, status: "sent", ack };
     }
@@ -11339,7 +11377,7 @@ export class WrathClient {
       return { refusal: `${label} in your ranged slot is not a bow, gun, crossbow, wand or thrown weapon, and has no attack; nothing was sent.` };
     }
     const named = weapon.attacks.map((a) => `${a.name} (spell ${a.spellId})`).join(" or ");
-    const attack = this.state.spells().length === 0 ? weapon.attacks[0] : weapon.attacks.find((a) => this.state.spell(a.spellId) !== undefined);
+    const attack = this.state.spells().length === 0 ? weapon.attacks[0] : weapon.attacks.find((a) => this.state.bookSpell(a.spellId) !== undefined);
     if (attack === undefined) {
       return {
         refusal: `your ${label} (a ${weapon.kind}) fires with ${named}, which is not in your spellbook (state.spells()); nothing was sent.`,
@@ -12838,7 +12876,7 @@ export class WrathClient {
           .filter((e) => (sinceSeq === undefined || e.seq > sinceSeq) && e.seq < event.seq && !isDecodeError(e.data))
           .filter((e) => isEvent(e, "SMSG_LEARNED_SPELL") || isEvent(e, "SMSG_SUPERCEDED_SPELL"))
           .map((e) => (e.data as LearnedSpellData).spellId);
-        const others = [...new Set(learned)].filter((id) => id !== spellId).map((id) => ({ spellId: id, name: this.state.spell(id)?.name }));
+        const others = [...new Set(learned)].filter((id) => id !== spellId).map((id) => ({ spellId: id, name: this.state.bookSpell(id)?.name }));
         return { ok: true, status: "learned", spellId, ...(others.length === 0 ? {} : { learned: others }) };
       }
       const reason = (event.data as TrainerBuyFailedData).reason;
@@ -13600,6 +13638,8 @@ export class WrathClient {
  * so every other member is the caller's surface.
  */
 export const CLIENT_PLUMBING: ReadonlySet<string> = new Set([
+  "askForNames",
+  "askItemName",
   "gatherNode",
   "gatherSkillOf",
   "noteGoneNode",

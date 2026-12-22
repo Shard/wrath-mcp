@@ -174,6 +174,56 @@ describe("a corpse with another cast of ours at it", () => {
   });
 });
 
+describe("names of a recipe's items, asked for when wanted", () => {
+  /** The item ids asked for, off the raw bodies. */
+  const asked = (w: { stub: StubServer }): number[] =>
+    w.stub.actions.filter((a) => a.action === "raw").map((a) => Buffer.from(String((a as { payload?: unknown }).payload), "hex").readUInt32LE(0));
+  const settle = () => Bun.sleep(60);
+
+  test("state.spell() asks once for what it could not name, and state.spells() never does", async () => {
+    const w = await world([smelt], undefined);
+    w.client.state.spells();
+    await settle();
+    expect(asked(w)).toEqual([]);
+    expect(w.client.state.spell(SMELT)?.recipe?.reagents?.[0]?.name).toBeUndefined();
+    w.client.state.spell(SMELT);
+    await settle();
+    expect(asked(w).sort()).toEqual([ORE, BAR]);
+    push(w.stub, { ...oreQuery, seq: 40 });
+    await w.client.events.waitFor((e) => e.seq === 40, { timeout: 2000 });
+    expect(w.client.state.spell(SMELT)?.recipe?.reagents?.[0]?.name).toBe("Tin Ore");
+    await done(w);
+  });
+
+  test("walking a long book leaves a dozen asks open, and the next read goes on from there", async () => {
+    const book = Array.from({ length: 200 }, (_, i) => ({ spellId: 20_000 + i, name: `R${i}`, reagents: [{ itemId: 30_000 + i, count: 1 }] }));
+    const w = await world([frame(14, "SMSG_INITIAL_SPELLS", { spells: book, cooldowns: [] })]);
+    const walk = () => book.forEach((b) => w.client.state.spell(b.spellId));
+    walk();
+    walk();
+    await settle();
+    expect(asked(w)).toHaveLength(12);
+    push(w.stub, ...asked(w).map((itemId, i) => frame(40 + i, "SMSG_ITEM_QUERY_SINGLE_RESPONSE", { itemId, found: true, name: `I${itemId}`, quality: 1 })));
+    await w.client.events.waitFor((e) => e.seq === 51, { timeout: 2000 });
+    walk();
+    await settle();
+    expect(new Set(asked(w)).size).toBe(24);
+    await done(w);
+  });
+
+  test("a cast asks before it goes, so its refusal names what is short", async () => {
+    const w = await world([smelt], (stub, a) => {
+      if (a === "raw") push(stub, { ...oreQuery, seq: 40 });
+      if (a === "cast_spell") push(stub, failedWith(41, SMELT, 100, { missingItem: ORE }));
+    });
+    await w.client.castSpell(SMELT);
+    await w.client.events.waitFor((e) => e.seq === 41, { timeout: 2000, includeBuffered: true } as never).catch(() => {});
+    expect(w.stub.actions.map((a) => a.action).slice(-3)).toEqual(["raw", "raw", "cast_spell"]);
+    expect(w.client.drainActionHints().map((h) => h.hint).join()).toContain("you are short of Tin Ore (needs 2, you carry 0)");
+    await done(w);
+  });
+});
+
 describe("refusals in words", () => {
   const cases: [string, unknown[], string][] = [
     ["reagents", [failedWith(30, SMELT, 100, { missingItem: ORE })], "Smelt Tin (9001): you are short of Tin Ore (needs 2, you carry 0)"],

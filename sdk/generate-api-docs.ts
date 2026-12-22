@@ -205,7 +205,7 @@ const STATE_ROWS: readonly Row[] = [
   { name: "lastTrainerList", sig: "state.lastTrainerList(guid): TrainerWindow | undefined", purpose: "The teaching list last observed for a trainer: { trainerType, spells: [{ spellId, state (0 available, 1 unavailable, 2 known), cost, reqLevel, reqSkill, reqSkillValue }], greeting, seq, ts }. Raw rows; trainerList(npcGuid) asks and adds learnable/affordable." },
   { name: "lastLoot", sig: "state.lastLoot(): LootWindow | undefined", purpose: "The open loot window: { guid, lootType, gold, items: [{ slot (what lootItem takes), itemId, count, slotType }], seq, ts }. Taken slots and taken gold leave it; the release closes it." },
   { name: "aurasOf", sig: "state.aurasOf(guid): AuraEntry[]", purpose: "Observed auras on a unit, by slot: { spellId, name, flags, stacks, maxDuration, duration, expiresAt, ts } — duration is the ms left at ts and does not count down; expiresAt (epoch ms, ts + duration) is when it runs out, when the aura shows a timer. Your own buffs and debuffs: state.aurasOf(state.self.guid)." },
-  { name: "spells", sig: "state.spells(): KnownSpell[]", purpose: "The spellbook the server served: [{ spellId, rank, name, recipe? }] for every spell the character knows (empty until login's SMSG_INITIAL_SPELLS; kept current by learned/removed/superseded events). recipe, on a spell that uses or makes something: { reagents: [{ itemId, name, count, have }], tools, near (the object to stand by), creates, skillId, yellowAt, grayAt }. A profession's book is long: filter before printing." },
+  { name: "spells", sig: "state.spells(): KnownSpell[]", purpose: "The spellbook the server served: [{ spellId, rank, name, recipe? }] for every spell the character knows (empty until login's SMSG_INITIAL_SPELLS; kept current by learned/removed/superseded events). recipe, on a spell that uses or makes something: { reagents: [{ itemId, name, count, have }], tools, near (the object to stand by), creates, skillId, yellowAt, grayAt }. An item not seen yet has no name: state.spell(id) asks the server for that recipe's, and they are there on the next read. A profession's book is long: filter before printing." },
   { name: "spell", sig: "state.spell(spellId): KnownSpell | undefined", purpose: "One spellbook row by id; undefined means the character does not know that spell." },
   { name: "cooldowns", sig: "state.cooldowns(now?): SpellCooldown[]", purpose: "Spells still on cooldown: [{ spellId, readyAt (epoch ms, or undefined when the server gave no duration), cooldownMs }]." },
   { name: "talents", sig: "state.talents(): TalentState | undefined", purpose: "Last SMSG_TALENTS_INFO: { unspentPoints, activeSpec, specCount, talents: [{ talentId, rank (0-based) }], glyphs: [{ slot, glyphId, spellId, name }] } — glyphId 0 is an empty slot, and slot is what useItem's glyphSlot names." },
@@ -247,6 +247,8 @@ const STATE_ROWS: readonly Row[] = [
  * the prototype, so they are described in prose in the state section, not here.
  */
 const STATE_INTERNAL = new Set([
+  "bookSpell",
+  "unnamedRecipeItems",
   "carriedCounts",
   "knownSpell",
   "spellFocusName",
