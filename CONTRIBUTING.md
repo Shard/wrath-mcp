@@ -32,7 +32,7 @@ Opening the pull request is the grant.
 
 ## Running the checks
 
-From a bare clone, with no game data of any kind, and Bun 1.4.x (pinned in
+From a bare clone, with no game data of any kind, and Bun 1.5.x (pinned in
 `.bun-version`):
 
 ```bash

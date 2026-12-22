@@ -71,7 +71,7 @@ scripts/       Repository checks (the stack boundary)
 
 ## Toolchain
 
-- Bun 1.4.x pinned in `.bun-version` and `package.json`. Use Bun built-ins
+- Bun 1.5.x pinned in `.bun-version` and `package.json`. Use Bun built-ins
   before adding dependencies.
 - TypeScript strict. Zod only at external boundaries (module messages, model
   output, config).
