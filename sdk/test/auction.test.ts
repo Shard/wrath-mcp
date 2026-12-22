@@ -203,6 +203,41 @@ describe("post, bid, buy out, cancel", () => {
     });
   });
 
+  test("bids sent together are answered one by one: the one the server dropped does not take the other's ok", async () => {
+    const rows = [auction(11, { buyout: 500 }), auction(12, { buyout: 600 })];
+    let bids = 0;
+    // The first bid is dropped, the second bought.
+    await atHouse({ CMSG_AUCTION_LIST_ITEMS: lists(rows), CMSG_AUCTION_PLACE_BID: () => (++bids === 2 ? verdict(2, 0, 12)() : []) }, async (client) => {
+      await client.searchAuctions();
+      const [first, second] = await Promise.all([client.buyoutAuction(11, { timeout: 60 }), client.buyoutAuction(12, { timeout: 500 })]);
+      expect(first).toMatchObject({ ok: false, status: "no_answer" });
+      expect(second).toEqual({ ok: true, status: "bought", auctionId: 12 });
+    });
+  });
+
+  test("an ok for another auction is not this bid's, and posts sent together each get their own id", async () => {
+    let id = 70;
+    await atHouse({ CMSG_AUCTION_PLACE_BID: verdict(2, 0, 99), CMSG_AUCTION_SELL_ITEM: () => verdict(0, 0, ++id)() }, async (client) => {
+      expect(await client.bidAuction(11, 200, { timeout: 60 })).toMatchObject({ ok: false, status: "no_answer" });
+      const posted = await Promise.all([1, 2].map((count) => client.postAuction("gritstone charm", { bid: 5, count })));
+      expect(posted.map((p) => p.ok && p.auctionId)).toEqual([71, 72]);
+    });
+  });
+
+  test("a list the server does not answer says so, and the next one still runs", async () => {
+    let quiet = true;
+    await atHouse({ CMSG_AUCTION_LIST_ITEMS: () => (quiet ? [] : lists([auction(11)])()) }, async (client) => {
+      expect(await client.searchAuctions({ timeout: 60 })).toEqual({
+        ok: false,
+        status: "no_answer",
+        hint: "the server did not answer searchAuctions, which is how it refuses one: the auctioneer is not within ~5y, or you are dead",
+      });
+      quiet = false;
+      expect(await client.searchAuctions()).toMatchObject({ ok: true, total: 1 });
+      expect(client.drainActionHints().map((h) => `${h.action}:${h.status}`)).toEqual(["searchAuctions:no_answer"]);
+    });
+  });
+
   test("with no house open, or walked away from it, nothing is sent", async () => {
     await atHouse({}, async (client, stub) => {
       stub.push(JSON.stringify(selfArrived(++seq, LOGIN_POS)));

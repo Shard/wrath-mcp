@@ -4709,6 +4709,8 @@ export type AuctionNotAtHouse = { ok: false; status: "no_auctioneer"; hint: stri
 /** One page of auctions. `total` counts every match; `nextOffset` is the next page's `offset`, undefined on the last. */
 export type AuctionListResult =
   | { ok: true; status: "listed"; auctions: AuctionRow[]; total: number; nextOffset: number | undefined }
+  /** The request went out and the server said nothing, which is how it refuses one. */
+  | { ok: false; status: "no_answer"; hint: string }
   | AuctionNotAtHouse;
 
 /** What the server said of a post, a bid or a cancel, or why the SDK did not send it. */
@@ -9415,9 +9417,27 @@ export class WrathClient {
   private static readonly NO_AUCTIONEER =
     'no auction house is open — walk to an auctioneer (state.units({ role: "auctioneer" })) and call openAuctionHouse(guid) first';
 
-  /** Auction lists run one at a time, spaced by the wait the server asks for: the replies carry nothing that says which search they answer. */
-  private auctionQueue: Promise<void> = Promise.resolve();
+  /**
+   * Auction lists run one at a time, and so do posts, bids and cancels: a
+   * list's reply does not say which search it answers, nor a refusal which
+   * bid. Lists are also spaced by the wait the server asks for.
+   */
+  private readonly auctionTurns: Record<"list" | "command", Promise<unknown>> = { list: Promise.resolve(), command: Promise.resolve() };
   private auctionListAt = 0;
+
+  private inAuctionTurn<T>(kind: "list" | "command", run: () => Promise<T>): Promise<T> {
+    const turn = this.auctionTurns[kind].then(run);
+    this.auctionTurns[kind] = turn.catch(() => undefined);
+    return turn;
+  }
+
+  /** The server's silence as an answer, recorded on the harness channel first; any other failure is thrown on. */
+  private auctionSilence(call: string, e: unknown, means: string): { ok: false; status: "no_answer"; hint: string } {
+    if (!(e instanceof EventTimeoutError)) throw e;
+    const hint = `the server did not answer ${call}, which is how it refuses one: ${means}`;
+    this.noteActionHint(call.split("(")[0]!, "no_answer", hint);
+    return { ok: false, status: "no_answer", hint };
+  }
 
   /** The auctioneer the house is open at, or the refusal, recorded on the harness channel first. */
   private auctioneer(call: string): { guid: string } | { refusal: AuctionNotAtHouse } {
@@ -9448,30 +9468,26 @@ export class WrathClient {
   }
 
   /** Send one list request in turn and answer its rows, each auction once, with item and seller names joined. */
-  private async auctionList(call: string, opcode: string, fields: (auctioneer: string) => RawField[], reply: string, timeout: number): Promise<{ auctions: AuctionRow[]; data: AuctionListData } | AuctionNotAtHouse> {
-    const before = this.auctionQueue;
-    let done!: () => void;
-    this.auctionQueue = new Promise((resolve) => (done = resolve));
-    try {
-      await before;
+  private auctionList(call: string, opcode: string, fields: (auctioneer: string) => RawField[], reply: string, timeout: number): Promise<{ auctions: AuctionRow[]; data: AuctionListData } | Extract<AuctionListResult, { ok: false }>> {
+    return this.inAuctionTurn("list", async () => {
       const wait = this.auctionListAt - Date.now();
       if (wait > 0) await this.sleepAborting(wait, "the auction house's wait between searches");
       const at = this.auctioneer(call);
       if ("refusal" in at) return at.refusal;
       const sinceSeq = this.events.recent(1)[0]?.seq;
       await this.raw(opcode, fields(at.guid));
-      const listed = await this.waitEvent(
-        (e) => e.opcode === reply && !isDecodeError(e.data) && (sinceSeq === undefined || e.seq > sinceSeq),
-        { timeout, description: `the ${reply} answering ${call} (the server says nothing when the auctioneer is not within ~${INTERACT_RANGE}y or you are dead)` },
-      );
+      let listed: StreamEvent;
+      try {
+        listed = await this.waitEvent((e) => e.opcode === reply && !isDecodeError(e.data) && (sinceSeq === undefined || e.seq > sinceSeq), { timeout, description: `the ${reply} answering ${call}` });
+      } catch (e) {
+        return this.auctionSilence(call, e, `the auctioneer is not within ~${INTERACT_RANGE}y, or you are dead`);
+      }
       const data = listed.data as AuctionListData;
       this.auctionListAt = Date.now() + data.searchDelayMs;
       await this.nameAuctions(data, listed.seq, timeout);
       const rows = new Map(data.auctions.map((d) => [d.auctionId, d] as const));
       return { auctions: [...rows.values()].map((d) => this.state.auctionRowOf(d)), data };
-    } finally {
-      done();
-    }
+    });
   }
 
   /** Ask for the sellers' names a client asks for as it draws a list, and wait briefly for those and the items'. */
@@ -9556,28 +9572,30 @@ export class WrathClient {
     return { ok: false, status, hint };
   }
 
-  /** Send a post, bid or cancel and read its verdict; `silence` says what the server's silence can mean. */
-  private async auctionCommand(call: string, opcode: string, fields: RawField[], action: number, timeout: number, silence: string, refused: (error: number) => string): Promise<{ auctionId: number } | AuctionRefusal> {
-    const method = call.slice(0, call.indexOf("("));
-    const sinceSeq = this.events.recent(1)[0]?.seq;
-    await this.raw(opcode, fields);
-    let event: StreamEvent;
-    try {
-      event = await this.waitEvent(
-        (e) => isEvent(e, "SMSG_AUCTION_COMMAND_RESULT") && !isDecodeError(e.data) && (e.data as AuctionCommandResultData).action === action && (sinceSeq === undefined || e.seq > sinceSeq),
-        { timeout, description: `the SMSG_AUCTION_COMMAND_RESULT answering ${call}` },
-      );
-    } catch (e) {
-      if (!(e instanceof EventTimeoutError)) throw e;
-      const hint = `the server did not answer ${call}, which is how it refuses one: ${silence}`;
-      this.noteActionHint(method, "no_answer", hint);
-      return { ok: false, status: "no_answer", hint };
-    }
-    const d = event.data as AuctionCommandResultData;
-    if (d.error === 0) return { auctionId: d.auctionId };
-    const hint = `the server refused ${call}: ${refused(d.error)}`;
-    this.noteActionHint(method, "refused", hint);
-    return { ok: false, status: "refused", error: d.error, hint };
+  /** Send a post, bid or cancel in turn and read its verdict; `silence` says what the server's silence can mean, `auctionId` what an ok has to name. */
+  private auctionCommand(call: string, opcode: string, fields: RawField[], action: number, auctionId: number | undefined, timeout: number, silence: string, refused: (error: number) => string): Promise<{ auctionId: number } | AuctionRefusal> {
+    return this.inAuctionTurn("command", async () => {
+      const sinceSeq = this.events.recent(1)[0]?.seq;
+      await this.raw(opcode, fields);
+      let event: StreamEvent;
+      try {
+        event = await this.waitEvent(
+          (e) => {
+            if (!isEvent(e, "SMSG_AUCTION_COMMAND_RESULT") || isDecodeError(e.data) || (sinceSeq !== undefined && e.seq <= sinceSeq)) return false;
+            const d = e.data as AuctionCommandResultData;
+            return d.action === action && (d.error !== 0 || auctionId === undefined || d.auctionId === auctionId);
+          },
+          { timeout, description: `the SMSG_AUCTION_COMMAND_RESULT answering ${call}` },
+        );
+      } catch (e) {
+        return this.auctionSilence(call, e, silence);
+      }
+      const d = event.data as AuctionCommandResultData;
+      if (d.error === 0) return { auctionId: d.auctionId };
+      const hint = `the server refused ${call}: ${refused(d.error)}`;
+      this.noteActionHint(call.split("(")[0]!, "refused", hint);
+      return { ok: false, status: "refused", error: d.error, hint };
+    });
   }
 
   /**
@@ -9610,6 +9628,7 @@ export class WrathClient {
       "CMSG_AUCTION_SELL_ITEM",
       [{ guid: at.guid }, { u32: 1 }, { guid: row.guid }, { u32: count }, { u32: bid }, { u32: buyout }, { u32: hours * 60 }],
       0,
+      undefined,
       options.timeout ?? 5_000,
       `the auctioneer is not within ~${INTERACT_RANGE}y, or you are dead`,
       (error) =>
@@ -9650,6 +9669,7 @@ export class WrathClient {
       "CMSG_AUCTION_PLACE_BID",
       [{ guid: at.guid }, { u32: auctionId }, { u32: copper }],
       2,
+      auctionId,
       options.timeout ?? 5_000,
       `someone has bid more since you listed it, you cannot pay the bid, the auctioneer is not within ~${INTERACT_RANGE}y, or you are dead`,
       (error) => (error === 4 ? "that auction is not in this house: sold, ended or cancelled" : auctionErrorText(error)),
@@ -9666,6 +9686,7 @@ export class WrathClient {
       "CMSG_AUCTION_REMOVE_ITEM",
       [{ guid: at.guid }, { u32: auctionId }],
       1,
+      auctionId,
       options.timeout ?? 5_000,
       `the auction has a bid and you cannot pay the house's cut of it, the auctioneer is not within ~${INTERACT_RANGE}y, or you are dead`,
       (error) => (error === 2 ? "it is not an auction of yours in this house (sold, ended, cancelled, or another player's)" : auctionErrorText(error)),
@@ -13180,6 +13201,8 @@ export const CLIENT_PLUMBING: ReadonlySet<string> = new Set([
   "auctioneer",
   "auctionList",
   "auctionCommand",
+  "inAuctionTurn",
+  "auctionSilence",
   "auctionDeclined",
   "placeBid",
   "questDetailsFrom",
