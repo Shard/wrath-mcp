@@ -896,6 +896,8 @@ export const MOVE_OPCODES = [
   "MSG_MOVE_STOP_SWIM",
   "MSG_MOVE_SET_RUN_MODE",
   "MSG_MOVE_SET_WALK_MODE",
+  // Another unit's same-map teleport (a blink, a port): `pos` is where it arrived.
+  "MSG_MOVE_TELEPORT",
   // The one entry about self: the server's side of a same-map teleport
   // (Hearthstone, graveyard port). `guid` is our own, `pos` the arrival point.
   "MSG_MOVE_TELEPORT_ACK",

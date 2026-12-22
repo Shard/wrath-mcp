@@ -5378,6 +5378,9 @@ export class StateCache {
         // client sent. All the MSG_MOVE_* names share one payload.
         if (isMoveOpcode(event.opcode)) {
           const d = event.data as MoveUpdateData;
+          // The word for the onlookers. The server never sends a character its
+          // own; `MSG_MOVE_TELEPORT_ACK` is what moves ours.
+          if (event.opcode === "MSG_MOVE_TELEPORT" && this.isSelfGuid(d.guid)) return;
           if (this.self.guid !== undefined && d.guid === this.self.guid) {
             // Our own guid: `MSG_MOVE_TELEPORT_ACK`, the server's side of a
             // same-map teleport, carrying the arrival point (PROTOCOL.md; no
