@@ -128,6 +128,52 @@ describe("a loot window a spell opened", () => {
   });
 });
 
+describe("a corpse with another cast of ours at it", () => {
+  // Looting right after the kill is every fight's end: a combat spell still
+  // casting, queued or refused there must not hold it up or answer for it.
+  const start = (seq: number, spellId: number) => frame(seq, "SMSG_SPELL_START", { casterGuid: SELF_GUID, spellId, castTimeMs: 3000, targetGuid: CREATURE_GUID });
+  for (const [what, sent] of [
+    ["started and not landed", [start(20, SMELT)]],
+    ["not answered yet", []],
+  ] as const) {
+    test(`is looted at once: the cast ${what}`, async () => {
+      const w = await world([mining, smelt], (stub, a) => {
+        if (a === "cast_spell") push(stub, ...sent);
+        if (a === "loot_all") push(stub, release(33, CREATURE_GUID));
+      });
+      await w.client.castSpell(SMELT, CREATURE_GUID);
+      if (sent.length > 0) await w.client.events.waitFor((e) => e.seq === 20, { timeout: 2000, includeBuffered: true } as never).catch(() => {});
+      const t = Date.now();
+      expect(await w.client.lootCorpse(CREATURE_GUID, { timeout: 2000 })).toMatchObject({ status: "empty" });
+      expect(Date.now() - t).toBeLessThan(500);
+      expect(w.stub.actions.map((a) => a.action)).toContain("loot_all");
+      await done(w);
+    });
+  }
+
+  test("a skinning still casting is waited out, and its window emptied", async () => {
+    const window = frame(31, "SMSG_LOOT_RESPONSE", { guid: CREATURE_GUID, lootType: 6, gold: 0, items: [{ slot: 0, itemId: 5, count: 1, slotType: 4 }] });
+    const w = await world([learned(14, 8613, { name: "Skinning" })], (stub, a) => {
+      if (a === "cast_spell") setTimeout(() => push(stub, go(30, 8613), window), 80);
+      if (a === "loot_release") push(stub, itemPushed(32, 5), release(33, CREATURE_GUID));
+    });
+    await w.client.castSpell(8613, CREATURE_GUID);
+    expect(await w.client.lootCorpse(CREATURE_GUID)).toMatchObject({ ok: true, items: [{ itemId: 5 }] });
+    expect(w.stub.actions.map((a) => a.action)).not.toContain("loot_all");
+    await done(w);
+  });
+
+  test("a pickpocket's window left open is not the corpse's", async () => {
+    const picked = frame(20, "SMSG_LOOT_RESPONSE", { guid: CREATURE_GUID, lootType: 2, gold: 3, items: [] });
+    const w = await world([picked], (stub, a) => {
+      if (a === "loot_all") push(stub, release(33, CREATURE_GUID));
+    });
+    await w.client.lootCorpse(CREATURE_GUID, { timeout: 2000 });
+    expect(w.stub.actions.map((a) => a.action)).toContain("loot_all");
+    await done(w);
+  });
+});
+
 describe("refusals in words", () => {
   const cases: [string, unknown[], string][] = [
     ["reagents", [failedWith(30, SMELT, 100, { missingItem: ORE })], "Smelt Tin (9001): you are short of Tin Ore (needs 2, you carry 0)"],

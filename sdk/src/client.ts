@@ -2962,8 +2962,11 @@ const CAST_LANDED_MS = 500;
 /** How long `lootCorpse` waits for the window of an object just used, in ms: the use and the window are one round trip. */
 const OPENED_WINDOW_MS = 3_000;
 
-/** `LOOT_CORPSE`: a window `CMSG_LOOT` opens. Any other type was opened by a spell or a bobber, and `CMSG_LOOT` cannot open it again. */
-const LOOT_TYPE_CORPSE = 1;
+/** Skinning, every rank: the one spell of ours whose loot window opens on a corpse. */
+const SKINNING_SPELLS: ReadonlySet<number> = new Set([8613, 8617, 8618, 10768, 32678, 50305]);
+
+/** `LOOT_SKINNING`: the window a skinning opens on a corpse. A corpse's others are `CMSG_LOOT`'s own, or a pickpocket's from when it lived. */
+const LOOT_TYPE_SKINNING = 6;
 /** SpellCastResult: the lock does not fit the spell (or the target is no lock). */
 const SPELL_FAILED_BAD_TARGETS = 12;
 
@@ -3301,6 +3304,7 @@ function lootSilenceNote(state: StateCache, guid: string): string {
   if (obj === undefined) return `${guid} is not in view`;
   const name = obj.name?.value ?? guid;
   const type = obj.objectType?.value;
+  if (type === "player" || type === "corpse") return `${name} is a ${type}, and the server opens this window only on a creature's corpse`;
   if (type !== undefined && type !== "unit") return `${name} is a ${type}: only using it (interact for an object, the spell aimed at it for an item) opens its window`;
   const row = state.units().find((u) => u.guid === guidKey(guid));
   const distance = distanceToUnit(state, guid);
@@ -7425,24 +7429,27 @@ export class WrathClient {
    * window never answers `CMSG_LOOT`: the server drops it for an object or an
    * item, and on a corpse being skinned it ends the cast. So a cast of ours
    * still running at `id` is waited out, and an object's or an item's window
-   * is awaited; that cast's refusal comes back as one. Undefined when `id` is
-   * a corpse to loot as usual.
+   * is awaited; that cast's refusal comes back as one. On a unit only skinning
+   * counts, either way: a Fireball still in the air as its target died, or a
+   * pickpocket's window, has nothing to do with the corpse's loot. Undefined
+   * when `id` is a corpse to loot as usual.
    */
   private async openedWindow(id: string, since: number | undefined, timeout: number): Promise<StreamEvent | { failed: number; hint: string } | undefined> {
+    const type = this.state.nearby.get(id)?.objectType?.value;
+    const thing = type === "gameObject" || type === "item";
     const now = (): StreamEvent | undefined => {
       const open = this.state.lastLoot();
       if (open === undefined || open.guid !== id) return undefined;
-      if (open.lootType === LOOT_TYPE_CORPSE && !this.isChest(id)) return undefined;
+      if (!thing && open.lootType !== LOOT_TYPE_SKINNING) return undefined;
       const data = { guid: open.guid, lootType: open.lootType, gold: open.gold, items: open.items };
       return { seq: open.seq, ts: open.ts, opcode: "SMSG_LOOT_RESPONSE", opcodeId: 0x160, data } as unknown as StreamEvent;
     };
     const open = now();
     if (open !== undefined) return open;
     const running = [...this.pendingCasts.values()].find(
-      (c) => !c.landed && c.expiresAt > Date.now() && ((c.targetGuid !== undefined && guidKey(c.targetGuid) === id) || c.targetItem?.guid === id),
+      (c) => !c.landed && c.expiresAt > Date.now() && (thing || SKINNING_SPELLS.has(c.spellId)) && ((c.targetGuid !== undefined && guidKey(c.targetGuid) === id) || c.targetItem?.guid === id),
     );
-    const type = this.state.nearby.get(id)?.objectType?.value;
-    const usable = (type === "gameObject" && !this.isChest(id)) || type === "item";
+    const usable = thing && !this.isChest(id);
     if (running === undefined && !usable) return undefined;
     const spellId = running?.spellId;
     try {
