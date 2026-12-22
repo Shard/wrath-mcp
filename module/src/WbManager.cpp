@@ -18,6 +18,7 @@
 
 #include "AccountMgr.h"
 #include "AchievementMgr.h"
+#include "Battleground.h"
 #include "Cell.h"
 #include "CellImpl.h"
 #include "ChatCommandHelpers.h"
@@ -1304,6 +1305,17 @@ namespace WrathBench
         { "CMSG_AUCTION_SELL_ITEM", CMSG_AUCTION_SELL_ITEM },
         { "CMSG_AUCTION_PLACE_BID", CMSG_AUCTION_PLACE_BID },
         { "CMSG_AUCTION_REMOVE_ITEM", CMSG_AUCTION_REMOVE_ITEM },
+        // arena (BattleGroundHandler.cpp; bodies in PROTOCOL.md): queue at a
+        // battlemaster, answer the invitation or leave the queue, leave the
+        // match, and the status a client asks for on login and map change.
+        // CMSG_BATTLEMASTER_HELLO is left out: it only opens the client's
+        // frame, and the join handler reads nothing it sets.
+        // CMSG_BATTLEMASTER_JOIN, the battlegrounds' own join, is deferred
+        // with them (docs/CONTRACTS.md).
+        { "CMSG_BATTLEMASTER_JOIN_ARENA", CMSG_BATTLEMASTER_JOIN_ARENA },
+        { "CMSG_BATTLEFIELD_PORT", CMSG_BATTLEFIELD_PORT },
+        { "CMSG_LEAVE_BATTLEFIELD", CMSG_LEAVE_BATTLEFIELD },
+        { "CMSG_BATTLEFIELD_STATUS", CMSG_BATTLEFIELD_STATUS },
         // party
         { "CMSG_GROUP_INVITE", CMSG_GROUP_INVITE },
         { "CMSG_GROUP_ACCEPT", CMSG_GROUP_ACCEPT },
@@ -2457,6 +2469,14 @@ namespace WrathBench
     static bool StunnedFor(Unit* mover)
     {
         return mover->HasUnitFlag(UNIT_FLAG_STUNNED);
+    }
+
+    // The character is its own mover and the server has withheld it
+    // (OnClientControlUpdate): a client then takes no movement input until
+    // the grant that follows, though it is neither rooted nor stunned.
+    static bool WithheldFor(BenchSession& s, Unit* mover, Player* player)
+    {
+        return mover == player && s.selfWithheld.load();
     }
 
     // The transport under a point of the walk, for the character alone: a
@@ -5112,6 +5132,15 @@ namespace WrathBench
         return finish("refused", at.reason, at.tried);
     }
 
+    void Manager::EndWithheldWalk(BenchSession& s, Unit* mover)
+    {
+        MoveState& m = s.move;
+        if (mover->movespline->Finalized())
+            SendMovePacket(s, mover, MSG_MOVE_STOP, MOVEMENTFLAG_NONE, m.curX, m.curY, m.curZ, m.curO,
+                TransportUnder(s, mover, m.curX, m.curY, m.curZ));
+        FinishMove(s, "no_control");
+    }
+
     void Manager::FinishMove(BenchSession& s, char const* status)
     {
         MoveState& m = s.move;
@@ -5282,16 +5311,19 @@ namespace WrathBench
         }
 
         bool const stunned = StunnedFor(mover);
-        if (stunned || RootedFor(*s, mover, player))
+        if (stunned || RootedFor(*s, mover, player) || WithheldFor(*s, mover, player))
         {
             // A rooted client cannot move: nothing is sent, not even the stop a
             // redirect sends (the root ack was the stop). A walk the tick has
             // not ended yet ends `rooted` here, and the request is refused with
             // the same status after its ack, as a refusal at planning is. A
             // stun is the same refusal under its own name (StunnedFor), so a
-            // caller can tell a stun from a root it can still turn in.
-            char const* status = stunned ? "stunned" : "rooted";
-            if (s->move.active)
+            // caller can tell a stun from a root it can still turn in; so is
+            // control withheld (WithheldFor), which is neither.
+            char const* status = stunned ? "stunned" : RootedFor(*s, mover, player) ? "rooted" : "no_control";
+            if (s->move.active && !stunned && !RootedFor(*s, mover, player))
+                EndWithheldWalk(*s, mover);
+            else if (s->move.active)
                 FinishMove(*s, status);
             uint64_t const moveId = ++s->moveIdGen;
             s->move.moveId = moveId;
@@ -5832,6 +5864,12 @@ namespace WrathBench
             // the root ack already stopped the character where the mover stood.
             FinishMove(*s, StunnedFor(mover) ? "stunned" : "rooted");
         }
+        else if (WithheldFor(*s, mover, player))
+        {
+            // No movement key does anything: at most the walk's own stop.
+            if (s->move.active)
+                EndWithheldWalk(*s, mover);
+        }
         else if (s->move.active)
         {
             MoveState& m = s->move;
@@ -5863,6 +5901,8 @@ namespace WrathBench
         // that has not yet ended a walk is the reason the caller needs.
         if (Unit* held = ActiveMover(player); held && StunnedFor(held))
             return ack->Answer({409, Json::Writer().Add("ok", false).Add("error", "stunned").Str()});
+        if (Unit* held = ActiveMover(player); held && WithheldFor(*s, held, player))
+            return ack->Answer({409, Json::Writer().Add("ok", false).Add("error", "no_control").Str()});
         // A walk is forward running, and a client running forward travels
         // where it faces: a facing sent mid-walk would either not match the
         // travel (no client sends that) or bend the walk off its planned path.
@@ -5904,6 +5944,7 @@ namespace WrathBench
     // as a climb. Refused, nothing sent (409): `controlling` while the client
     // moves another unit, `falling` on an arc, `flying` in the air,
     // `in_flight` on a taxi or a server spline, `stunned`, `rooted`,
+    // `no_control` while the server withholds the character,
     // `moving` during a walk (stop first), `swimming` in water (a
     // swimmer's jump key rises; not modelled), `on_transport` aboard one (the
     // arc is not carried by the deck).
@@ -5931,6 +5972,8 @@ namespace WrathBench
             return refuse("stunned");
         if (RootedFor(*s, player, player))
             return refuse("rooted");
+        if (WithheldFor(*s, player, player))
+            return refuse("no_control");
         if (s->move.active)
             return refuse("moving");
         if (player->IsInWater())
@@ -8019,6 +8062,11 @@ namespace WrathBench
             FinishMove(s, StunnedFor(mover) ? "stunned" : "rooted");
             return;
         }
+        if (WithheldFor(s, mover, player))
+        {
+            EndWithheldWalk(s, mover);
+            return;
+        }
 
         if (dt <= 0)
             return;
@@ -8668,7 +8716,10 @@ namespace WrathBench
             if (player->IsBeingTeleportedNear())
             {
                 // Mirror of the client's echo of Player::SendTeleportAckPacket.
-                // HandleMoveTeleportAck reads counter and time but uses neither.
+                // HandleMoveTeleportAck reads counter and time but uses neither,
+                // and withholds control again if a fear still holds: a client
+                // forgets that it was withheld when it is teleported.
+                s->selfWithheld.store(false);
                 WorldPacket* p = new WorldPacket(MSG_MOVE_TELEPORT_ACK, 8 + 4 + 4);
                 *p << player->GetPackGUID();
                 *p << uint32(0);            // movement order counter echo
@@ -9335,7 +9386,9 @@ namespace WrathBench
     // (unit, 1) and SetMover(unit); the end of either (RemoveCharmedBy)
     // sends (unit, 0) then (character, 1) and SetMover(character); a fear
     // or confusion sends (character, 0) and (character, 1) with no mover
-    // change. From the handover on every movement packet and ack must carry
+    // change, and a finished arena match (character, 0) alone
+    // (Battleground::BlockMovement: the client drops it when it is teleported
+    // out). From the handover on every movement packet and ack must carry
     // the mover's guid (HandleMovementOpcodes, HandleMoveRootAck and
     // HandleMoveFlagChangeOpcode all read Player::m_mover), so the module
     // keeps it (BenchSession::activeMover) and sends what a stock client
@@ -9367,6 +9420,8 @@ namespace WrathBench
         }
         uint64_t const self = player->GetGUID().GetRawValue();
         uint64_t const before = s.activeMover.load();
+        if (guid == self)
+            s.selfWithheld.store(!allowMove);
         if (allowMove)
         {
             s.activeMover.store(guid == self ? 0 : guid);
@@ -9398,7 +9453,7 @@ namespace WrathBench
             return;
         }
         if (guid == self || before != guid)
-            return; // control of the character itself withheld (a fear), or a unit this client was not moving
+            return; // control of the character itself withheld (a fear, a finished arena match: selfWithheld), or a unit this client was not moving
         s.activeMover.store(0);
         s.moverRooted.store(false);
         s.moverMoveFlags.store(0);
@@ -9687,6 +9742,7 @@ namespace WrathBench
             s->moverRooted.store(false);
             s->moverMoveFlags.store(0);
             s->pendingSplineDone.store(0);
+            s->selfWithheld.store(false);
         }
 
         // Forced and spline roots: the rooted state, and the client's ack.
@@ -10282,6 +10338,14 @@ namespace WrathBench
             }
             player->SendInitWorldStates(player->GetZoneId(), player->GetAreaId());
             map->SendZoneWeather(player->GetZoneId(), player);
+
+            // The arena queue or match, which a client asks for as it logs in
+            // (CMSG_BATTLEFIELD_STATUS), answered by the core's own handler:
+            // nothing at all for a character in neither.
+            {
+                WorldPacket ask(CMSG_BATTLEFIELD_STATUS, 0);
+                s.ws->HandleBattlefieldStatusOpcode(ask);
+            }
         }
         catch (std::exception const& e)
         {
@@ -10608,8 +10672,13 @@ namespace WrathBench
                 // kneel, ...), and shapeshift form, byte 3 of
                 // UNIT_FIELD_BYTES_2 (PUBLIC; ShapeshiftForm, 0 none): unpacked
                 // like UNIT_FIELD_BYTES_0, the rest of both words dropped.
+                // Beside the form, byte 1 whole (UnitPVPStateFlags: 0x01 PvP,
+                // 0x04 free-for-all, 0x08 sanctuary): what a client reads to
+                // colour a player of its own faction hostile in an arena.
                 case UNIT_FIELD_BYTES_1:         f.Add("standState", v & 0xFF); return true;
-                case UNIT_FIELD_BYTES_2:         f.Add("shapeshiftForm", (v >> 24) & 0xFF); return true;
+                case UNIT_FIELD_BYTES_2:
+                    f.Add("shapeshiftForm", (v >> 24) & 0xFF).Add("pvpFlags", (v >> 8) & 0xFF);
+                    return true;
                 // The character sheet's numbers, PRIVATE/OWNER (so a
                 // character's own, and its pet's): attack power as the core
                 // keeps it, base, signed mods and the float multiplier
@@ -10651,6 +10720,9 @@ namespace WrathBench
             if (typeId == TYPEID_PLAYER)
             {
                 if (index == PLAYER_FLAGS)          { f.Add("playerFlags", v); return true; }
+                // The side in an arena (PLAYER_BYTES_3 byte 3, PUBLIC,
+                // Player::SetBGTeamId): 1 gold, 0 green, and 0 outside one.
+                if (index == PLAYER_BYTES_3)        { f.Add("arenaFaction", (v >> 24) & 0xFF); return true; }
                 if (index == PLAYER_FIELD_COINAGE)  { f.Add("money", v); return true; }
                 if (index == PLAYER_XP)             { f.Add("xp", v); return true; }
                 if (index == PLAYER_NEXT_LEVEL_XP)  { f.Add("nextLevelXp", v); return true; }
@@ -11041,6 +11113,7 @@ namespace WrathBench
             case MSG_MOVE_STOP_SWIM:          return "MSG_MOVE_STOP_SWIM";
             case MSG_MOVE_SET_RUN_MODE:       return "MSG_MOVE_SET_RUN_MODE";
             case MSG_MOVE_SET_WALK_MODE:      return "MSG_MOVE_SET_WALK_MODE";
+            case MSG_MOVE_TELEPORT:           return "MSG_MOVE_TELEPORT";
             case MSG_MOVE_TELEPORT_ACK:       return "MSG_MOVE_TELEPORT_ACK";
             default:                          return "MSG_MOVE";
         }
@@ -11747,6 +11820,10 @@ namespace WrathBench
                 case MSG_MOVE_STOP_TURN: case MSG_MOVE_SET_FACING: case MSG_MOVE_HEARTBEAT:
                 case MSG_MOVE_FALL_LAND: case MSG_MOVE_START_SWIM: case MSG_MOVE_STOP_SWIM:
                 case MSG_MOVE_SET_RUN_MODE: case MSG_MOVE_SET_WALK_MODE:
+                // Another unit's same-map teleport (Unit::SendTeleportPacket:
+                // a blink, a port, an arena's lift): the same shape, `pos`
+                // where it arrived.
+                case MSG_MOVE_TELEPORT:
                 // The server's side of a same-map teleport (Player::
                 // SendTeleportAckPacket): the bench character's own guid and
                 // the arrival point, which the server relocated to before
@@ -13151,6 +13228,125 @@ namespace WrathBench
                     p >> auctionId >> bid >> unk >> unkGuid >> entry;
                     w.Add("auctionId", auctionId).Add("bid", bid).Add("itemId", entry);
                     itemEntries.push_back(entry);
+                    break;
+                }
+                // ------------------------------------------------ arena
+                // BattlegroundMgr's and Battleground's builders. A battleground
+                // is sent the same status packet; it cannot be queued for here.
+                case SMSG_BATTLEFIELD_STATUS:
+                {
+                    // BuildBattlegroundStatusPacket: u32 queue slot, then u64 0
+                    // when the slot is empty (left the queue, left the match).
+                    // Otherwise u8 arena type (2, 3 or 5 a side), u8 0x0E for
+                    // an arena, u32 BattlemasterList.dbc id, u16 0x1F90 (the
+                    // eight bytes CMSG_BATTLEFIELD_PORT gives back), u8 least
+                    // and u8 highest level, u32 client instance id, u8 rated,
+                    // u32 status and the fields that status carries.
+                    name = "SMSG_BATTLEFIELD_STATUS";
+                    uint32 slot; uint8 arenaType, arena; uint32 bgTypeId; uint16 tail;
+                    p >> slot >> arenaType >> arena >> bgTypeId >> tail;
+                    w.Add("slot", slot);
+                    if (p.rpos() >= p.size())
+                    {
+                        w.Add("status", (uint32)STATUS_NONE);
+                        break;
+                    }
+                    uint8 minLevel, maxLevel, rated; uint32 instanceId, status;
+                    p >> minLevel >> maxLevel >> instanceId >> rated >> status;
+                    w.Add("status", status).Add("arenaType", (uint32)arenaType).Add("arena", arena == 0x0E)
+                     .Add("bgTypeId", bgTypeId).Add("minLevel", (uint32)minLevel).Add("maxLevel", (uint32)maxLevel)
+                     .Add("instanceId", instanceId).Add("rated", rated != 0);
+                    if (status == STATUS_WAIT_QUEUE)
+                    {
+                        uint32 average, waited; p >> average >> waited;
+                        w.Add("averageWaitMs", average).Add("waitedMs", waited);
+                    }
+                    else if (status == STATUS_WAIT_JOIN)
+                    {
+                        uint32 mapId, left; uint64 unk; p >> mapId >> unk >> left;
+                        w.Add("map", mapId).Add("inviteLeftMs", left);
+                        if (auto map = _maps.find(mapId); map != _maps.end())
+                            w.Add("mapName", map->second.name);
+                    }
+                    else if (status == STATUS_IN_PROGRESS)
+                    {
+                        uint32 mapId, closing, elapsed; uint64 unk; uint8 side;
+                        p >> mapId >> unk >> closing >> elapsed >> side;
+                        w.Add("map", mapId).Add("closesInMs", closing).Add("elapsedMs", elapsed)
+                         .Add("arenaFaction", (uint32)side);
+                        if (auto map = _maps.find(mapId); map != _maps.end())
+                            w.Add("mapName", map->second.name);
+                    }
+                    break;
+                }
+                case SMSG_GROUP_JOINED_BATTLEGROUND:
+                {
+                    // BuildGroupJoinedBattlegroundPacket: i32 result, above 0
+                    // the BattlemasterList.dbc id queued for, else a
+                    // GroupJoinBattlegroundResult; a u64 0 follows two of them.
+                    name = "SMSG_GROUP_JOINED_BATTLEGROUND";
+                    int32 result; p >> result;
+                    w.Add("result", result);
+                    break;
+                }
+                case MSG_PVP_LOG_DATA:
+                {
+                    // Battleground::BuildPvPLogDataPacket, the arena form: u8 1,
+                    // two of (u32 rating lost, u32 rating gained, u32
+                    // matchmaker rating), two cstring team names (green first),
+                    // u8 ended and then u8 winner (PvPTeamId: 0 green, 1 gold,
+                    // 2 neither), u32 players, per player u64 guid, u32 killing
+                    // blows, u8 side, u32 damage, u32 healing, u32 0. Sent once,
+                    // as the match ends; a player who left before is not on it.
+                    // The battleground form (u8 0) is deferred with them.
+                    uint8 arena; p >> arena;
+                    if (!arena)
+                        return false;
+                    name = "MSG_PVP_LOG_DATA";
+                    uint32 lost[2], gained[2], matchmaker[2]; std::string team[2];
+                    for (int i = 0; i < 2; ++i)
+                        p >> lost[i] >> gained[i] >> matchmaker[i];
+                    for (int i = 0; i < 2; ++i)
+                        p >> team[i];
+                    std::string teams = "[";
+                    for (int i = 0; i < 2; ++i)
+                    {
+                        if (i) teams += ',';
+                        teams += Json::Writer().Add("arenaFaction", (uint32)i).Add("name", team[i])
+                            .Add("ratingLost", lost[i]).Add("ratingGained", gained[i])
+                            .Add("matchmakerRating", matchmaker[i]).Str();
+                    }
+                    teams += "]";
+                    uint8 ended; p >> ended;
+                    w.Add("ended", ended != 0);
+                    if (ended)
+                    {
+                        uint8 winner; p >> winner;
+                        w.Add("winner", (uint32)winner);
+                    }
+                    uint32 count; p >> count;
+                    std::string players = "[";
+                    for (uint32 i = 0; i < count; ++i)
+                    {
+                        uint64 guid; uint32 kills, damage, healing, objectives; uint8 side;
+                        p >> guid >> kills >> side >> damage >> healing >> objectives;
+                        if (i) players += ',';
+                        players += Json::Writer().AddGuid("guid", (uint64_t)guid).Add("arenaFaction", (uint32)side)
+                            .Add("killingBlows", kills).Add("damage", damage).Add("healing", healing).Str();
+                    }
+                    players += "]";
+                    w.Raw("teams", teams).Raw("players", players);
+                    break;
+                }
+                case SMSG_BATTLEGROUND_PLAYER_JOINED:
+                case SMSG_BATTLEGROUND_PLAYER_LEFT:
+                {
+                    // BuildPlayerJoined / LeftBattlegroundPacket: u64 guid, to
+                    // the side the player is on.
+                    name = opcode == SMSG_BATTLEGROUND_PLAYER_JOINED ? "SMSG_BATTLEGROUND_PLAYER_JOINED"
+                        : "SMSG_BATTLEGROUND_PLAYER_LEFT";
+                    uint64 guid; p >> guid;
+                    w.AddGuid("guid", (uint64_t)guid);
                     break;
                 }
                 // ------------------------------------------------- bank

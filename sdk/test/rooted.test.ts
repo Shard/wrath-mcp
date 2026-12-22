@@ -149,3 +149,40 @@ describe("stunned: a stun is told apart from a root", () => {
     await stub.stop();
   });
 });
+
+describe("no_control: the server holds the character", () => {
+  const HELD =
+    "the server has taken control of your character (you are feared or confused, or your arena match has ended), so " +
+    "you can neither move nor turn until it gives it back (state.self.control); the move was not sent.";
+  const TAKEN =
+    "the server took control of your character mid-walk (a fear, a confusion, or the end of your arena match); you " +
+    "cannot move or turn until it gives it back (state.self.control).";
+  const held = (extra: Record<string, unknown> = {}) =>
+    JSON.stringify({ seq: 30, opcode: "WB_MOVE_RESULT", opcodeId: 0xff01, ts: 1_700_000_000_030, data: { moveId: 1, status: "no_control", pos: { x: -1205.0, y: 981.0, z: 42.0, o: 1.2 }, ...extra } });
+
+  test("a move refused and a walk cut short read differently, and neither sends a stop", async () => {
+    expect(MOVE_STATUSES).toContain("no_control");
+    for (const [extra, hint] of [[{}, HELD], [{ pathLength: 42.5 }, TAKEN]] as const) {
+      const { stub, client, done } = await session();
+      const pending = client.moveTo({ x: 1, y: 2, z: 3 });
+      stub.push(held(extra));
+      expect(await pending).toMatchObject({ ok: false, status: "no_control", hint });
+      expect(stub.actions.map((a) => a.action)).toEqual(["move_to"]);
+      await done();
+    }
+  });
+
+  test("face and jump answer the module's 409", async () => {
+    const stub = startStub({
+      onConnect: () => frames(loginSequence),
+      failAction: (action) => (action === "face" || action === "jump" ? new Response(JSON.stringify({ ok: false, error: "no_control" }), { status: 409, headers: { "content-type": "application/json" } }) : undefined),
+    });
+    const client = await connect({ baseUrl: stub.baseUrl, token: "t", events: { reconnect: false } });
+    await client.createSession({ character: "Fenwick" });
+    const err = (await client.face(1.5).catch((e: unknown) => e)) as WrathRequestError;
+    expect([err.code, /control/.test(err.message)]).toEqual(["no_control", true]);
+    expect(await client.jump()).toMatchObject({ ok: false, status: "no_control" });
+    client.close();
+    await stub.stop();
+  });
+});

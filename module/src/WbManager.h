@@ -355,6 +355,12 @@ namespace WrathBench
         // the core makes the character its own mover again. Written on tap
         // threads, read on the world thread, hence atomic.
         std::atomic<uint64_t> activeMover{0};
+        // The server has withheld the character from its own client
+        // (SMSG_CLIENT_CONTROL_UPDATE, own guid, 0: a fear, a confusion, a
+        // finished arena match) and not given it back. Cleared by the grant,
+        // and as a client clears it by a teleport or a new world. Written on
+        // tap threads and the world thread, hence atomic.
+        std::atomic<bool> selfWithheld{false};
 
         // The same two states for the unit activeMover names, kept apart from
         // the character's own (which stand while it sits on a seat): whether
@@ -840,6 +846,10 @@ namespace WrathBench
         void TickRiders(int64_t nowMs);
         void TickTransports(int64_t nowMs);
         void FinishMove(BenchSession& s, char const* status);
+        // End a walk the server withheld control of: the stop a client sends
+        // as its movement keys go dead, unless the server is moving the body
+        // by then, and the verdict `no_control`.
+        void EndWithheldWalk(BenchSession& s, Unit* mover);
 
         // Answer pending teleports the way a real client does (world thread
         // only): MSG_MOVE_TELEPORT_ACK / MSG_MOVE_WORLDPORT_ACK through the

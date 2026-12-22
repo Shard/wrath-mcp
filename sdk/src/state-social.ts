@@ -403,6 +403,86 @@ export function auctionDeposit(sellPrice: number, count: number, hours: number, 
   return Math.max(100, Math.floor((sellPrice * count * depositPercent * 3 * (hours / 12)) / 100));
 }
 
+// ----------------------------------------------------------------- arena
+
+/** A side of an arena match. It says nothing about faction: both may be of yours. */
+export type ArenaSide = "gold" | "green";
+
+/** One player on a finished match's scoreboard. A player who left before the end is not on it. */
+export interface ArenaScore {
+  readonly guid: GuidKey;
+  readonly name: string | undefined;
+  readonly side: ArenaSide;
+  readonly you: boolean;
+  readonly killingBlows: number;
+  readonly damage: number;
+  readonly healing: number;
+}
+
+/** How the last match ended. */
+export interface ArenaResult {
+  /** Undefined when neither side won. */
+  readonly winner: ArenaSide | undefined;
+  readonly won: boolean;
+  readonly scoreboard: readonly ArenaScore[];
+  readonly seq: number;
+  readonly ts: number;
+}
+
+/**
+ * The arena queue and match, from the status packets the server sends on each
+ * change. Seconds are worked out as you read them. A field that does not
+ * belong to the `phase` is undefined.
+ */
+export interface ArenaState {
+  /** `none` in neither queue nor match; `preparing` in the match with the gates still shut; `ended` still inside, the match over. */
+  readonly phase: "none" | "waiting" | "invited" | "preparing" | "in_progress" | "ended";
+  /** Players a side: 2, 3 or 5. */
+  readonly size: number | undefined;
+  readonly rated: boolean | undefined;
+  readonly map: { readonly id: number; readonly name: string | undefined } | undefined;
+  /** `waiting`: how long so far, and the average the server gives. */
+  readonly waitedSeconds: number | undefined;
+  readonly averageWaitSeconds: number | undefined;
+  /** `invited`: until the invitation lapses. */
+  readonly inviteSecondsLeft: number | undefined;
+  /** Your side, from entering on. */
+  readonly side: ArenaSide | undefined;
+  /** `preparing`: until the gates open. */
+  readonly startsInSeconds: number | undefined;
+  /** `in_progress`: since the gates opened. */
+  readonly elapsedSeconds: number | undefined;
+  /** `ended`: until everyone is sent back. */
+  readonly closesInSeconds: number | undefined;
+  /** The last match that ended while you were in it, kept after you leave. */
+  readonly result: ArenaResult | undefined;
+  readonly seq: number;
+  readonly ts: number;
+}
+
+/** `BG_START_DELAY_1M`: how long an arena's gates stay shut. */
+export const ARENA_PREPARATION_MS = 60_000;
+
+/** `arenaFaction`: 1 gold, 0 green. */
+export function arenaSide(arenaFaction: number): ArenaSide {
+  return arenaFaction === 1 ? "gold" : "green";
+}
+
+const ARENA_JOIN_TEXT: Readonly<Record<number, string>> = {
+  [-3]: "the group is not the size of the arena asked for",
+  [-5]: "you are already in a queue; leaveArena() leaves it",
+  [-8]: "you are in a battleground",
+  [-10]: "the group's levels are not all in one arena level range",
+  [-11]: "a group member could not join",
+  [-12]: "a group member is offline, already queued or in a match",
+  [-13]: "you or a group member are using the dungeon finder",
+};
+
+/** What a refused join means (`GroupJoinBattlegroundResult`). */
+export function arenaJoinText(result: number): string {
+  return ARENA_JOIN_TEXT[result] ?? `the queue did not take you (result ${result})`;
+}
+
 // ----------------------------------------------------------------- bank
 
 /**

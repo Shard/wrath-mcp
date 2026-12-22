@@ -59,6 +59,8 @@ import {
   type PartyCommandResultData,
   type SellItemData,
   type SendMailResultData,
+  type BattlefieldStatusData,
+  type GroupJoinedBattlegroundData,
   type AuctionCommandResultData,
   type AuctionHelloData,
   type AuctionListData,
@@ -127,6 +129,7 @@ import {
 } from "./events";
 import { noteRequest, settleOnLaterTurns } from "./turn";
 import {
+  arenaJoinText,
   auctionDeposit,
   auctionErrorText,
   mailResultText,
@@ -141,6 +144,7 @@ import {
   StateCache,
   canonicalWord,
   caseFoldedVocabulary,
+  type ArenaState,
   type AuctionHouseState,
   type AuctionRow,
   type BagSlotItem,
@@ -860,6 +864,7 @@ export const KNOWN_ERROR_CODES = [
   "missing_face_target",
   "moving",
   "stunned",
+  "no_control",
   "falling",
   // guid-taking actions
   "missing_guid",
@@ -974,6 +979,7 @@ const ERROR_CODE_HINTS: Record<string, string> = {
     "await sdk.stop() and then face, or walk toward what you want to face",
   // Only face sends it: a stunned client cannot turn (a rooted one can).
   stunned: "you are stunned (state.self.stunned) and cannot turn until it wears off; nothing was sent",
+  no_control: "the server has taken control of your character (a fear, a confusion, or the end of your arena match) and you cannot turn until it gives it back (state.self.control); nothing was sent",
   // Only face sends it: a body in the air turns nothing until it lands.
   falling: "you are in the air (falling) and cannot turn until you land; nothing was sent",
   missing_guid:
@@ -1533,6 +1539,7 @@ export const MOVE_HINTS: Readonly<Record<string, (point: MovePoint, data: MoveRe
   // the root stopped does. A stun is the same under its own name (`stunned`).
   rooted: (_p, d) => (d.pathLength === undefined ? ROOTED_MOVE_HINT : ROOTED_WALK_HINT),
   stunned: (_p, d) => (d.pathLength === undefined ? STUNNED_MOVE_HINT : STUNNED_WALK_HINT),
+  no_control: (_p, d) => (d.pathLength === undefined ? NO_CONTROL_MOVE_HINT : NO_CONTROL_WALK_HINT),
   // The body is in the air on a fall (module/PROTOCOL.md, `falling`), or a
   // flight was asked of a character that cannot fly (`cannot_fly`).
   falling: () => FALLING_MOVE_HINT,
@@ -1704,6 +1711,20 @@ const STUNNED_MOVE_HINT =
 
 /** `stunned`, mid-walk: a stun stopped a walk where the character stood. Proposed wording. */
 const STUNNED_WALK_HINT = "a stun stopped you mid-walk where you stand; you cannot move or turn until it wears off.";
+
+/**
+ * `no_control`, refused: the server has withheld the character
+ * (`state.self.control`), and nothing was sent. Proposed wording, for the
+ * operator's approval.
+ */
+const NO_CONTROL_MOVE_HINT =
+  "the server has taken control of your character (you are feared or confused, or your arena match has ended), so " +
+  "you can neither move nor turn until it gives it back (state.self.control); the move was not sent.";
+
+/** `no_control`, mid-walk. Proposed wording. */
+const NO_CONTROL_WALK_HINT =
+  "the server took control of your character mid-walk (a fear, a confusion, or the end of your arena match); you " +
+  "cannot move or turn until it gives it back (state.self.control).";
 
 /** `falling`: the body is falling and steers nothing until it lands. Proposed wording. */
 const FALLING_MOVE_HINT =
@@ -2002,7 +2023,7 @@ const MOVE_LEAVES_NO_STOP: ReadonlySet<string> = new Set([
 
 /**
  * A refusal before planning (`EARLY_REFUSALS`: `rooted`, `stunned`,
- * `falling`, `cannot_fly`): the module sent nothing, and the verdict carries
+ * `no_control`, `falling`, `cannot_fly`): the module sent nothing, and the verdict carries
  * no route (`pathLength`), which a walk the root stopped does. Like the
  * planning refusals it moved nothing and is remembered for a repeat
  * (`MOVE_REJECTION_MEMO_MS`: a root outlasts the window), but it sends no
@@ -2018,7 +2039,7 @@ function rootedRefusal(data: MoveResultData): boolean {
  * a falling body's and a flight the character cannot make. Read with no
  * `pathLength`; a walk a root stopped carries one.
  */
-const EARLY_REFUSALS: ReadonlySet<string> = new Set(["rooted", "stunned", "falling", "cannot_fly"]);
+const EARLY_REFUSALS: ReadonlySet<string> = new Set(["rooted", "stunned", "no_control", "falling", "cannot_fly"]);
 
 /** The ground's own refusals a flight could answer (a climb among them, a `path_incomplete`), for the fly note in `moveRecipe`. */
 const GROUND_REFUSALS: ReadonlySet<string> = new Set(["path_incomplete", "target_off_mesh", "start_off_mesh", "no_mesh"]);
@@ -3654,6 +3675,10 @@ const QUEST_POI_FRESH_MS = 1_000;
  */
 const QUEST_POI_PER_SECOND = 10;
 
+/** The constant bytes round the BattlemasterList id in an arena's status packet, which the port and leave opcodes give back. */
+const ARENA_TYPE_MARK = 0x0e;
+const ARENA_STATUS_TAIL = 0x1f90;
+
 /** `MAX_AUCTIONS_PER_PAGE`: the rows of one search page, and the most the server leaves unsorted. */
 const AUCTION_PAGE_ROWS = 50;
 /**
@@ -4727,6 +4752,33 @@ export type PostAuctionResult = { ok: true; status: "posted"; auctionId: number;
 export type BidAuctionResult = { ok: true; status: "bid" | "bought"; auctionId: number } | AuctionRefusal;
 export type CancelAuctionResult = { ok: true; status: "cancelled"; auctionId: number } | AuctionRefusal;
 
+export interface ArenaOptions {
+  /** How long to wait for the server's answer, in ms. Default 5000 for the queue, 30000 to enter or leave a match. */
+  timeout?: number;
+}
+
+export interface JoinArenaOptions extends ArenaOptions {
+  /** Players a side. */
+  size: 2 | 3 | 5;
+  /** Queue your whole party as one side; you must lead it and it must be `size` strong. Default false: you alone, sided with whoever the queue finds. */
+  group?: boolean;
+}
+
+/** The SDK sent nothing: a check the client makes itself, because the server drops such a call without a word. */
+export type ArenaDeclined = { ok: false; status: "not_leader" | "in_match" | "not_invited" | "in_combat" | "not_in_arena"; hint: string };
+
+/** `queued` is the server's own word (its status packet); everyone in the group gets it. */
+export type JoinArenaResult =
+  | { ok: true; status: "queued"; arena: ArenaState }
+  | { ok: false; status: "refused"; result: number; hint: string }
+  /** The request went out and the server said nothing, which is how it refuses one. */
+  | { ok: false; status: "no_answer"; hint: string }
+  | { ok: false; status: "too_far"; distance: number; hint: string }
+  | ArenaDeclined;
+
+export type AcceptArenaResult = { ok: true; status: "entered"; arena: ArenaState } | { ok: false; status: "no_answer"; hint: string } | ArenaDeclined;
+export type LeaveArenaResult = { ok: true; status: "left_queue" | "left_match" } | { ok: false; status: "no_answer"; hint: string } | ArenaDeclined;
+
 export interface BankOptions {
   /** How long to wait for the item to move (or the server to refuse), in ms. Default 10000. */
   timeout?: number;
@@ -5028,6 +5080,7 @@ export type JumpResult =
         | "in_flight"
         | "stunned"
         | "rooted"
+        | "no_control"
         | "swimming"
         | "on_transport"
         | "controlling"
@@ -5055,6 +5108,7 @@ const JUMP_REFUSALS: Readonly<Record<string, string>> = {
   flying: "you are in the air on a flying mount; a flyer rises with moveTo(p, { fly: true }) instead. Nothing was sent.",
   rooted: "you are rooted and cannot jump until it wears off. Nothing was sent.",
   stunned: "you are stunned (state.self.stunned) and cannot jump until it wears off. Nothing was sent.",
+  no_control: "the server has taken control of your character (a fear, a confusion, or the end of your arena match); jump once it gives it back (state.self.control). Nothing was sent.",
   in_flight: "the server is moving you (a flight path, a charge); jump once it has put you down. Nothing was sent.",
   swimming:
     "you are swimming, and a swimmer's jump key swims up: moveTo a point above you in the water, or on the shore, " +
@@ -9694,6 +9748,94 @@ export class WrathClient {
     return "ok" in got ? got : { ok: true, status: "cancelled", auctionId: got.auctionId };
   }
 
+  // ---------------------------------------------------------------- arena
+
+  private arenaDeclined(call: string, status: ArenaDeclined["status"], hint: string): ArenaDeclined {
+    this.noteActionHint(call, status, hint);
+    return { ok: false, status, hint };
+  }
+
+  /** Send one arena request and wait for the event that answers it; the server's silence is `no_answer`, recorded on the harness channel first. */
+  private async arenaAsk(call: string, opcode: string, fields: RawField[], answered: (e: StreamEvent) => boolean, timeout: number, silence: string): Promise<StreamEvent | { ok: false; status: "no_answer"; hint: string }> {
+    const sinceSeq = this.events.recent(1)[0]?.seq;
+    await this.raw(opcode, fields);
+    try {
+      return await this.waitEvent((e) => !isDecodeError(e.data) && (sinceSeq === undefined || e.seq > sinceSeq) && answered(e), { timeout, description: `the server's answer to ${call}` });
+    } catch (e) {
+      if (!(e instanceof EventTimeoutError)) throw e;
+      const hint = `the server did not answer ${call}: ${silence}`;
+      this.noteActionHint(call, "no_answer", hint);
+      return { ok: false, status: "no_answer", hint };
+    }
+  }
+
+  /** `CMSG_BATTLEFIELD_PORT`: the queue's own bytes from its status packet, then enter (1) or leave (0). */
+  private arenaPort(slot: BattlefieldStatusData, action: 0 | 1): RawField[] {
+    return [{ u8: slot.arenaType ?? 0 }, { u8: ARENA_TYPE_MARK }, { u32: slot.bgTypeId ?? 0 }, { u16: ARENA_STATUS_TAIL }, { u8: action }];
+  }
+
+  /**
+   * Queue for an arena skirmish at a battlemaster
+   * (`CMSG_BATTLEMASTER_JOIN_ARENA`), alone or as the party you lead. The
+   * invitation comes later, on `state.arena()`.
+   */
+  async joinArena(battlemasterGuid: GuidOrUnit, options: JoinArenaOptions): Promise<WithResolved<JoinArenaResult>> {
+    const size = options?.size;
+    if (size !== 2 && size !== 3 && size !== 5) throw new TypeError(`joinArena: size ${size} — pass { size } as 2, 3 or 5, the players a side`);
+    const group = options.group === true;
+    return this.byName(battlemasterGuid, "joinArena(battlemasterGuid)", async (id): Promise<JoinArenaResult> => {
+      const far = this.outOfReach(id, "battlemaster");
+      if (far !== undefined) {
+        this.noteActionHint("joinArena", "too_far", far.hint);
+        return { ok: false, status: "too_far", distance: far.distance, hint: far.hint };
+      }
+      const phase = this.state.arena()?.phase;
+      if (phase === "preparing" || phase === "in_progress" || phase === "ended") return this.arenaDeclined("joinArena", "in_match", "you are still in a match; leaveArena() leaves it. Nothing was sent.");
+      if (group && this.state.group()?.leader !== true) return this.arenaDeclined("joinArena", "not_leader", "only the leader of a party can queue it (state.group().leader); without group you queue alone. Nothing was sent.");
+      const got = await this.arenaAsk(
+        "joinArena",
+        "CMSG_BATTLEMASTER_JOIN_ARENA",
+        [{ guid: id }, { u8: size === 2 ? 0 : size === 3 ? 1 : 2 }, { u8: group ? 1 : 0 }, { u8: 0 }],
+        (e) => (isEvent(e, "SMSG_BATTLEFIELD_STATUS") && (e.data as BattlefieldStatusData).status !== 0) || (isEvent(e, "SMSG_GROUP_JOINED_BATTLEGROUND") && (e.data as GroupJoinedBattlegroundData).result <= 0),
+        options.timeout ?? 5_000,
+        'which is how it refuses one: this is not a battlemaster (state.units({ role: "battlemaster" })), or your level is under the arena\'s',
+      );
+      if ("ok" in got) return got;
+      if (isEvent(got, "SMSG_BATTLEFIELD_STATUS")) return { ok: true, status: "queued", arena: this.state.arena()! };
+      const { result } = got.data as GroupJoinedBattlegroundData;
+      const hint = `the server refused joinArena: ${arenaJoinText(result)}`;
+      this.noteActionHint("joinArena", "refused", hint);
+      return { ok: false, status: "refused", result, hint };
+    });
+  }
+
+  /** Enter the match you were invited to (`CMSG_BATTLEFIELD_PORT`), and wait until you are inside. */
+  async acceptArena(options: ArenaOptions = {}): Promise<AcceptArenaResult> {
+    const slot = this.state.arenaSlotData();
+    if (slot?.status !== 2) return this.arenaDeclined("acceptArena", "not_invited", `you have no arena invitation (state.arena().phase is "${this.state.arena()?.phase ?? "none"}"). Nothing was sent.`);
+    if (this.state.self.inCombat?.value === true) return this.arenaDeclined("acceptArena", "in_combat", "you cannot enter an arena in combat; the invitation stands until state.arena().inviteSecondsLeft runs out. Nothing was sent.");
+    const got = await this.arenaAsk("acceptArena", "CMSG_BATTLEFIELD_PORT", this.arenaPort(slot, 1), (e) => isEvent(e, "SMSG_NEW_WORLD"), options.timeout ?? 30_000, "the invitation may have lapsed; read state.arena()");
+    return "ok" in got ? got : { ok: true, status: "entered", arena: this.state.arena()! };
+  }
+
+  /**
+   * Leave whatever arena you are in: the queue, an invitation (which declines
+   * it), both for the whole party that queued together
+   * (`CMSG_BATTLEFIELD_PORT`), or the match (`CMSG_LEAVE_BATTLEFIELD`), and
+   * wait until you are out.
+   */
+  async leaveArena(options: ArenaOptions = {}): Promise<LeaveArenaResult> {
+    const slot = this.state.arenaSlotData();
+    if (slot === undefined || slot.status === 0) return this.arenaDeclined("leaveArena", "not_in_arena", "you are in no arena queue or match. Nothing was sent.");
+    const inMatch = slot.status === 3;
+    const over = (slot.closesInMs ?? 0) > 0;
+    if (!over && this.state.self.inCombat?.value === true) return this.arenaDeclined("leaveArena", "in_combat", `you cannot leave ${inMatch ? "a match" : "the queue"} in combat. Nothing was sent.`);
+    const got = inMatch
+      ? await this.arenaAsk("leaveArena", "CMSG_LEAVE_BATTLEFIELD", this.arenaPort(slot, 0).slice(0, 4), (e) => isEvent(e, "SMSG_NEW_WORLD"), options.timeout ?? 30_000, "you are still in the match; read state.arena()")
+      : await this.arenaAsk("leaveArena", "CMSG_BATTLEFIELD_PORT", this.arenaPort(slot, 0), (e) => isEvent(e, "SMSG_BATTLEFIELD_STATUS") && (e.data as BattlefieldStatusData).status === 0, options.timeout ?? 5_000, "you may still be queued; read state.arena()");
+    return "ok" in got ? got : { ok: true, status: inMatch ? "left_match" : "left_queue" };
+  }
+
   // ----------------------------------------------------------------- bank
 
   /** Open the bank at a banker (`CMSG_BANKER_ACTIVATE`) and return it once the frame opens (`SMSG_SHOW_BANK`; also `state.bank()`). */
@@ -13011,11 +13153,11 @@ export class WrathClient {
       await this.face(point);
     } catch (e) {
       // Swallow ONLY the load-bearing refusals (409 while a move is active,
-      // while stunned, which a fight's next tick outlasts, or while in the
+      // while stunned or feared, which a fight's next tick outlasts, or while in the
       // air): anything else — no_session, session_gone, transport loss —
       // must surface so a dead session fails the fight fast instead of
       // burning its timeout on invisible re-face ticks.
-      if (e instanceof WrathRequestError && (e.code === "moving" || e.code === "stunned" || e.code === "falling")) return;
+      if (e instanceof WrathRequestError && (e.code === "moving" || e.code === "stunned" || e.code === "no_control" || e.code === "falling")) return;
       throw e;
     }
   }
@@ -13197,6 +13339,9 @@ export const CLIENT_PLUMBING: ReadonlySet<string> = new Set([
   "petGuidOrRefuse",
   "petCommand",
   "nameMailSenders",
+  "arenaDeclined",
+  "arenaAsk",
+  "arenaPort",
   "nameAuctions",
   "auctioneer",
   "auctionList",

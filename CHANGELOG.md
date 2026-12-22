@@ -65,6 +65,15 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Added
 
+- **Arena skirmishes.** The raw allowlist takes `CMSG_BATTLEMASTER_JOIN_ARENA`,
+  `CMSG_BATTLEFIELD_PORT`, `CMSG_LEAVE_BATTLEFIELD` and
+  `CMSG_BATTLEFIELD_STATUS`, and the module serves the queue and match status,
+  the group's join verdict, the final scoreboard and the side's arrivals and
+  departures (module/PROTOCOL.md, the arena table). Units carry `pvpFlags`
+  and players `arenaFaction`. The SDK has `joinArena`, `acceptArena`,
+  `leaveArena` and `state.arena()`. Another player reads `hostile` where both
+  of you are marked free-for-all, whatever your factions, and in an arena a
+  player who released reads `dead`.
 - **The auction house.** The raw allowlist takes `MSG_AUCTION_HELLO`, the
   three auction lists, `CMSG_AUCTION_SELL_ITEM`, `_PLACE_BID` and
   `_REMOVE_ITEM`, and the module serves every answer and notice a client
@@ -845,6 +854,16 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Fixed
 
+- **Another unit's teleport is seen.** The module serves `MSG_MOVE_TELEPORT`,
+  which tells a client that a player or creature in view was moved within the
+  map (a blink, a port). Without it the unit stayed where it had been until its
+  next step, in `state.units()` and for every range check read from it.
+- **Nothing walks while the server holds the character.** A client told it may
+  not move (`SMSG_CLIENT_CONTROL_UPDATE` with `allowMove` 0 for its own
+  character: a fear, a confusion, the end of an arena match) takes no input
+  until it is told it may. The module went on walking. `move_to`, `face` and
+  `jump` are now refused with the new status and error `no_control`, and a
+  walk the loss of control interrupts ends with it.
 - A move walks round a door-type object standing in the open instead of
   being refused at it. The door test refused any route a shut
   `GAMEOBJECT_TYPE_DOOR` model stood across, and not every such object is
