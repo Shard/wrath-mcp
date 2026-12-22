@@ -20,6 +20,7 @@
 
 import { join } from "node:path";
 import type { Subprocess } from "bun";
+import { sandboxCommand } from "../launch";
 import { ScrubbedStream, SecretRedactor } from "../redact";
 import { overCapText, type Scratchpad } from "../scratchpad";
 import type { ClientCacheStore } from "./client-cache";
@@ -562,7 +563,7 @@ export class SandboxHost {
     const program = this.program;
     const readFlags = [...(this.opts.readDirs ?? []), ...(program !== undefined ? [program.workspace.deploysDir] : [])].map((d) => `--read=${d}`);
     const limits = limitFlags({ ...DEFAULT_SANDBOX_LIMITS, ...this.opts.limits });
-    this.proc = Bun.spawn(["bun", "--env-file=/dev/null", this.confinePath, ...readFlags, ...limits, "bun", "--env-file=/dev/null", this.entryPath], {
+    this.proc = Bun.spawn(sandboxCommand({ confinePath: this.confinePath, flags: [...readFlags, ...limits], entryPath: this.entryPath, ownEntry: this.opts.entryPath !== undefined }), {
       env: sandboxChildEnv(process.env, {
         WRATHBENCH_MODULE_URL: this.opts.moduleUrl,
         WRATHBENCH_TOKEN: this.opts.token,

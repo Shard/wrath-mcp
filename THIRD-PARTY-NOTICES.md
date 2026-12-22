@@ -22,6 +22,10 @@ libraries vendored by AzerothCore through their public API.
 ## Dependencies
 
 Dependencies pinned in `bun.lock` are fetched from the npm registry at install
-time and redistributed by nothing here; each retains its own terms. Blizzard
-client files, extracted assets and game text are not distributed in this
-repository.
+time and redistributed by nothing in this repository; each retains its own terms.
+The standalone executable `scripts/build-exe.ts` builds does contain them, and
+the Bun runtime with the LGPL-2 JavaScriptCore it links; whoever passes one on
+takes on their terms, which `wrath-mcp licences` names.
+
+Blizzard client files, extracted assets and game text are not distributed in
+this repository.

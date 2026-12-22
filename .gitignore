@@ -18,3 +18,6 @@ data/
 
 # Built pages
 inspector/dist/
+
+# The standalone executable (scripts/build-exe.ts)
+/dist/

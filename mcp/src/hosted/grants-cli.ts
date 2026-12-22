@@ -142,11 +142,14 @@ export function runGrantsCommand(argv: readonly string[], o: GrantsCliOptions = 
   }
 }
 
-if (import.meta.main) {
+/** Run one command as the entry does: its answer on stdout, or why not on stderr and exit 1. */
+export function grantsMain(argv: readonly string[]): void {
   try {
-    console.log(runGrantsCommand(process.argv.slice(2)));
+    console.log(runGrantsCommand(argv));
   } catch (err) {
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);
   }
 }
+
+if (import.meta.main) grantsMain(process.argv.slice(2));

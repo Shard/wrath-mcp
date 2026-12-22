@@ -176,8 +176,8 @@ export function recordOption(argv: readonly string[], stateDir: string): { root:
   return { root: root ?? join(dirname(stateDir), "sessions"), retentionMs };
 }
 
-async function main(): Promise<void> {
-  const argv = Bun.argv.slice(2);
+/** Serve over stdio until stdin closes or a signal ends it; `argv` is the flags. */
+export async function main(argv: readonly string[]): Promise<void> {
   const flag = (name: string): string | undefined => {
     const i = argv.indexOf(`--${name}`);
     return i >= 0 ? argv[i + 1] : undefined;
@@ -242,5 +242,5 @@ async function main(): Promise<void> {
 }
 
 if (import.meta.main) {
-  void main();
+  void main(Bun.argv.slice(2));
 }

@@ -816,11 +816,20 @@ function execv(argv: readonly string[]): never {
   fail("execv", argv[0]);
 }
 
-if (import.meta.main) {
+/** What the standalone executable's child reads of the stack: nothing, since its code is in the binary. */
+const NO_STACK: StackReadPaths = { packages: [], nodeModules: [], manifestDirs: [] };
+
+/**
+ * Confine this process and exec the child `argv` ends with. `standalone` is
+ * the executable's (`exe.ts`): the child is this same binary in another role,
+ * whose code and libraries are inside it, so no directory of the stack is
+ * granted, and what may execute is still two files, the binary and its loader.
+ */
+export function confineMain(argv: readonly string[], o: { standalone?: boolean } = {}): never {
   // Leading `--read=<dir>` and `--limit-*=` flags are this wrapper's;
   // everything after them is the child's argv (bun swallows a `--`), which
   // the child sees unchanged. A limit not named keeps its default.
-  const args = process.argv.slice(2);
+  const args = [...argv];
   const readDirs: string[] = [];
   const limits: SandboxLimits = { ...DEFAULT_SANDBOX_LIMITS };
   const LIMIT_FLAGS = { "--limit-as": "addressSpaceBytes", "--limit-cpu": "cpuSeconds", "--limit-fsize": "fileBytes" } as const;
@@ -847,7 +856,7 @@ if (import.meta.main) {
   // Relative interpreters resolve through PATH the way the shell would; the
   // exec'd image is `process.execPath` when the child is `bun`, so the same
   // binary that runs the host runs the child.
-  const exe = childArgv[0] === "bun" ? process.execPath : (Bun.which(childArgv[0]!) ?? childArgv[0]!);
+  const exe = childArgv[0] === "bun" || o.standalone === true ? process.execPath : (Bun.which(childArgv[0]!) ?? childArgv[0]!);
   // The same variable, same default, that the child reads for its client, so
   // the port the kernel allows is the port the SDK dials. The host sets it
   // explicitly and spawns this wrapper with `--env-file=/dev/null`, so it is
@@ -856,7 +865,7 @@ if (import.meta.main) {
   let plan: ConfinementPlan;
   let program: SockFilter[];
   try {
-    const stack = stackReadPaths(import.meta.dir);
+    const stack = o.standalone === true ? NO_STACK : stackReadPaths(import.meta.dir);
     plan = confinementPlan({ stack, bunExe: exe, moduleUrl, abi: landlockAbi(), pid: process.pid, readDirs, limits });
     program = seccompProgram(seccompArch(), plan.sockets);
   } catch (err) {
@@ -865,5 +874,8 @@ if (import.meta.main) {
   restrict(plan);
   filterSockets(program);
   applyLimits(plan.limits);
-  execv([exe, ...childArgv.slice(1)]);
+  // The executable takes its role as an argument, where `bun` takes a file.
+  execv([exe, ...(o.standalone === true ? childArgv : childArgv.slice(1))]);
 }
+
+if (import.meta.main) confineMain(process.argv.slice(2));
