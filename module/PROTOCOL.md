@@ -1161,6 +1161,32 @@ whose handler does nothing a non-GM client could not do:
   mailbox (GameObject::Use has no mailbox case; a client opens the frame
   locally) — the first `SMSG_MAIL_LIST_RESULT` answering `CMSG_GET_MAIL_LIST`
   is what proves the box is in reach, and the SDK's `openMailbox` waits for it
+- auction house: `MSG_AUCTION_HELLO` (`u64 auctioneer` — opens the house;
+  answered with `MSG_AUCTION_HELLO`), `CMSG_AUCTION_LIST_ITEMS` (`u64
+  auctioneer, u32 first row, cstring name part, u8 min level, u8 max level,
+  u32 inventory type, u32 item class, u32 subclass, u32 lowest quality, u8
+  usable, u8 get-all, u8 sort count, count × (u8 column, u8 reversed)`;
+  0xFFFFFFFF is "any" in the four u32 filters, the level bounds are read only
+  when the lower one is not 0, a page is 50 rows, and the server sorts only
+  when more than 50 match; answered with `SMSG_AUCTION_LIST_RESULT`),
+  `CMSG_AUCTION_LIST_OWNER_ITEMS` (`u64 auctioneer, u32 0`),
+  `CMSG_AUCTION_LIST_BIDDER_ITEMS` (`u64 auctioneer, u32 0, u32 count, count ×
+  u32 auction id` — the ids a client was outbid on, which the server lists
+  beside the ones this character is winning), `CMSG_AUCTION_SELL_ITEM` (`u64
+  auctioneer, u32 count, count × (u64 item guid, u32 stack count), u32
+  starting bid, u32 buyout (0 none), u32 minutes` — 720, 1440 or 2880; the
+  stacks named become one auction), `CMSG_AUCTION_PLACE_BID` (`u64 auctioneer,
+  u32 auction id, u32 copper`; at or above the buyout it buys out),
+  `CMSG_AUCTION_REMOVE_ITEM` (`u64 auctioneer, u32 auction id` — cancel). The
+  last three are answered with `SMSG_AUCTION_COMMAND_RESULT`; the SDK's
+  auction helpers build them all. Every handler needs an auctioneer within
+  interaction range and drops the call without a word otherwise, and so are a
+  bid the character cannot pay, one under the minimum raise, a duration that
+  is not one of the three, and a cancel it cannot pay the house's cut on: a
+  client checks those itself. The three list opcodes are throttled at five a
+  second (`antidos_opcode_policies`, a delay and not a kick).
+  `CMSG_AUCTION_LIST_PENDING_SALES` is not on the list: the core's answer is
+  always empty
 - party: `CMSG_GROUP_INVITE` (`cstring name, u32 0`), `CMSG_GROUP_ACCEPT`
   (`u32 0`), `CMSG_GROUP_DECLINE` (empty), `CMSG_GROUP_UNINVITE` (`cstring
   name`), `CMSG_GROUP_UNINVITE_GUID` (`u64 guid, cstring reason`),
@@ -2792,10 +2818,34 @@ coordinates ride any of these.
 | `SMSG_PAGE_TEXT_QUERY_RESPONSE` | 0x05B | `{ "pageId", "text", "nextPageId" }` — one page; `nextPageId` 0 is the last. A missing page is served as the core's own "Item page missing." text |
 | `SMSG_ITEM_TEXT_QUERY_RESPONSE` | 0x244 | `{ "found": <bool>, "guid"?, "text"? }` — `found` false is "no such carried item"; a carried item with nothing written on it answers `found` true with an empty `text` |
 
-The auction house stays outside both lists: `CMSG_AUCTION_*` is not
-allowlisted and no auction reply is tapped (deferred, with the dungeon finder,
-guilds, battlegrounds, dual spec and equipment sets, until
-single-player play is validated; docs/CONTRACTS.md).
+Auction house (`AuctionHouseHandler.cpp`, `AuctionHouseSearcher.cpp`): the
+replies to the raw auction opcodes above, and the two notifications. Codes are
+the core's enums (`AuctionAction`, `AuctionError`), served as numbers; the SDK
+names them. The lists come off a worker thread, so one asked for straight
+after a post may not hold it yet. Auction mail is ordinary mail
+(`SMSG_MAIL_LIST_RESULT`, `type` 2) whose subject and body are codes a client
+words: subject `<item id>:0:<answer>:<auction id>:<count>`, `answer` 0 outbid,
+1 won, 2 sold, 3 expired, 4 cancelled (to the bidder), 5 cancelled (to the
+seller), 6 sale pending; body `<other player's guid in hex, padded with
+spaces>:<bid>:<buyout>:<deposit>:<cut>:<delay s>:<packed delivery time>`. The
+money of a sale arrives `MailDeliveryDelay` (an hour by default) after it.
+
+| opcode | id | `data` fields |
+|---|---|---|
+| `MSG_AUCTION_HELLO` | 0x255 | `{ "guid", "houseId": <u32>, "enabled": <bool>, "depositPercent"?: <u32>, "cutPercent"?: <u32> }` — the house opened at that auctioneer (`WorldSession::SendAuctionHello`). `houseId` 2 Alliance, 6 Horde, 7 neutral; the two percentages are the client's own `AuctionHouse.dbc` row for it. The deposit a client shows is `sell price × count × depositPercent × 3% × (hours / 12)`, at least 1 silver |
+| `SMSG_AUCTION_COMMAND_RESULT` | 0x25B | `{ "auctionId": <u32>, "action": <u32>, "error": <u32> }` — `action` 0 sell, 1 cancel, 2 bid or buyout; `error` 0 ok, 1 inventory, 2 internal (every refusal of an item, and a cancel of an auction that is not this character's), 3 not enough money, 4 item or auction not found, 5 higher bid, 7 bid increment, 10 own auction, 13 restricted account. A refusal carries `auctionId` 0. The u32 after an ok bid or cancel is always 0 and not served |
+| `SMSG_AUCTION_LIST_RESULT` | 0x25C | `{ "count": <u32>, "total": <u32>, "searchDelayMs": <u32>, "truncated": <bool>, "auctions": [{ "auctionId", "itemId", "count", "randomPropertyId"?, "suffixName"?, "suffixAlloc0-4"?, "suffixFactor"?, "enchants"?: [{ "slot", "enchantId", "text"? }], "ownerGuid", "startBid", "minIncrement", "buyout", "timeLeftMs", "bidderGuid", "bid" }] }` — a page of a search: `count` rows in the packet, `total` matches in the house, `searchDelayMs` how long a client waits before it searches again. `bid` 0 is no bid yet (`bidderGuid` "0"), `buyout` 0 none, `minIncrement` the least raise over `bid`. At most 200 rows are served, with `truncated` true and `count` still the packet's own (only a raw get-all search, or a very long own list, reaches it). Item charges are consumed and not served; item entries are queried like a cache miss |
+| `SMSG_AUCTION_OWNER_LIST_RESULT` | 0x25D | same shape — this character's own auctions in this house, unpaged |
+| `SMSG_AUCTION_BIDDER_LIST_RESULT` | 0x265 | same shape — the auctions this character is winning, after the ones asked for by id (one that is both comes twice) |
+| `SMSG_AUCTION_BIDDER_NOTIFICATION` | 0x25E | `{ "houseId", "auctionId", "bidderGuid", "bid": <u32>, "minIncrement": <u32>, "itemId" }` — to a bidder online: outbid carries the new bidder and the new bid; won carries this character's own guid and `bid` 0 |
+| `SMSG_AUCTION_OWNER_NOTIFICATION` | 0x25F | `{ "auctionId", "bid": <u32>, "itemId" }` — to a seller online: sold for `bid`, or `bid` 0 when it expired unsold. A new bid sends the seller nothing |
+
+`SMSG_AUCTION_REMOVED_NOTIFICATION` (0x28D) is in the opcode table and the core
+never sends it; a bidder whose auction was cancelled learns of it by mail.
+
+The dungeon finder, guilds, battlegrounds, dual spec and equipment sets stay
+outside both lists (deferred until single-player play is validated;
+docs/CONTRACTS.md).
 
 Achievements and flight paths ([Shard/WrathBench#8](https://github.com/Shard/WrathBench/issues/8) first half):
 

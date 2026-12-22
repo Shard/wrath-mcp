@@ -282,11 +282,11 @@ The core answers an out-of-range NPC interaction with silence, so the helpers
 that would wait for its answer refuse locally with `too_far` and the distance,
 sending nothing, when the cached positions put the NPC beyond any NPC's reach:
 the three quest helpers, `trainerList`, `buySpell`, `resetTalents`,
-`bindAtInnkeeper`, `spiritHealerActivate`, `showTaxiNodes` and `openBank`, and
-the bank moves and mail calls against the banker or mailbox their frame was
-opened at. A helper that returns a verdict returns
+`bindAtInnkeeper`, `spiritHealerActivate`, `showTaxiNodes`, `openBank` and
+`openAuctionHouse`, and the bank moves, mail calls and auction calls against
+the banker, mailbox or auctioneer their frame was opened at. A helper that returns a verdict returns
 `{ ok: false, status: "too_far", distance, hint }`; one that returns a window
-(`showTaxiNodes`, `openBank`, `openMailbox`, `mailList`) throws the same hint.
+(`showTaxiNodes`, `openBank`, `openAuctionHouse`, `openMailbox`, `mailList`) throws the same hint.
 That reach is 5.5 y plus both combat reaches, and the module does not serve the
 NPC's, so the ceiling is set by the largest NPC in the pinned world rather than
 a typical one; a mailbox's is 10 y past its model. Nearer than that the call

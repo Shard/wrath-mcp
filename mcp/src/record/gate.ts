@@ -308,6 +308,19 @@ export class WriteGate {
   }
 
   /**
+   * An auction house mail's body as the server sends it: the other player's
+   * guid in hex, then six numbers. The form names a player on its own, so
+   * every one that is not own goes, answered by the client cache or not.
+   */
+  private scrubAuctionMail(text: string): string {
+    if (this.self === null) return text;
+    return text.replace(AUCTION_MAIL_BODY_RE, (whole, hex: string, rest: string) => {
+      const guid = BigInt(`0x${hex.trim()}`).toString();
+      return isPlayerGuid(guid) && !this.own(guid) ? `${PLAYER_REF}${rest}` : whole;
+    });
+  }
+
+  /**
    * Free text with a foreign player's guid replaced by `"player"` where it is
    * printed as a guid, and the name answered for it wherever it stands as a
    * whole word (`scrubNames`). A guid is matched only in the forms the
@@ -318,7 +331,8 @@ export class WriteGate {
    * damage value, a coordinate or a count stays as it was. The same string
    * when nothing matched.
    */
-  private scrubText(text: string): string {
+  private scrubText(raw: string): string {
+    const text = this.scrubAuctionMail(raw);
     if (!this.scrubbing()) return text;
     const guids = text.replace(GUID_TEXT_RE, (whole, label: string | undefined, labelled: string | undefined, key: string | undefined, keyed: string | undefined, listOpen: string | undefined, list: string | undefined) => {
       if (labelled !== undefined) return this.foreignGuid(labelled) ? `${label}${PLAYER_REF}` : whole;
@@ -338,7 +352,7 @@ export class WriteGate {
    * changed.
    */
   private scrubValue<T>(value: T, guidKeyed = false): T {
-    if (!this.scrubbing()) return value;
+    if (this.self === null) return value;
     if (typeof value === "string") {
       if (guidKeyed && this.foreignGuid(value)) return PLAYER_REF as T;
       return this.scrubText(value) as T;
@@ -368,6 +382,9 @@ export const MIN_NAME_CHARS = 3;
 
 /** A whole word, for the name scrub. */
 const WORD_RE = /\p{L}+/gu;
+
+/** `AuctionEntry::BuildAuctionMailBody`: `guid:bid:buyout:deposit:cut:delay:eta`, the guid in hex, padded to 16. */
+const AUCTION_MAIL_BODY_RE = /(?= *[0-9a-f]+:)([ 0-9a-f]{16})((?::\d+){6})(?![\d:])/g;
 
 /**
  * A key whose value is a guid: the SDK's and the module's names for one all

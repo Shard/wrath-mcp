@@ -71,6 +71,11 @@ namespace WrathBench::Bounds
         return n < 1 ? 1 : (n > max ? max : n);
     }
 
+    // The most rows of one auction list an event carries: four of the
+    // client's pages. A search is one page; a character's own auctions and
+    // bids have no page and no limit in the core.
+    inline constexpr uint32_t kAuctionRowsMax = 200;
+
     // The longest caller-written text an audit record carries, in bytes: what
     // the core accepts as a line of chat. A longer one is cut here and its
     // full length recorded beside it (AuditText's caller), so a record's size

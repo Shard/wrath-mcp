@@ -388,6 +388,9 @@ is known, a foreign one's guid and name are replaced by `"player"`:
   under a `…guids` key, and the `guid 77` label the surface prints. A bare
   number is never replaced, whatever it equals, so a damage value, a
   coordinate, an item id or a count is written as it was.
+- The guid an auction house mail's body starts with, in hex, padded to 16 and
+  followed by the sale's six numbers, whether or not the client was answered
+  a name for it: that form names a player by itself.
 - The name as a whole word, case as the server answered it, in every string
   and object key of those rows; never a name shorter than three characters.
 

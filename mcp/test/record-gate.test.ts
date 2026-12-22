@@ -149,6 +149,16 @@ describe("calls", () => {
     for (const row of freeText()) expect(gate().gate("calls", row)).toBe(row);
   });
 
+  test("the other player's guid in an auction mail's body goes, named or not; an own one and other numbers stay", () => {
+    const body = (guid: string) => `${BigInt(guid).toString(16).padStart(16)}:500:900:100:25:3600:437586688`;
+    const row = (text: string): CallRow => ({ ts: 1, kind: "result", id: 1, text, error: false, durationMs: 1 });
+    expect(gate().gate("calls", row(`{"body":"${body(FOREIGN)}"}`))).toEqual(row('{"body":"player:500:900:100:25:3600:437586688"}'));
+    for (const text of [`{"body":"${body(OWN)}"}`, "1:2:3:4:5:6:7", "at 12:30:15 it cost 100"]) {
+      const kept = row(text);
+      expect(gate().gate("calls", kept)).toBe(kept);
+    }
+  });
+
   test("a foreign player's guid and answered name are scrubbed from every kind of free text", () => {
     const g = gate();
     g.notePlayers([[FOREIGN, "Bystander"]]);

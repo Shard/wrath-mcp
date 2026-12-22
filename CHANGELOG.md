@@ -65,6 +65,19 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Added
 
+- **The auction house.** The raw allowlist takes `MSG_AUCTION_HELLO`, the
+  three auction lists, `CMSG_AUCTION_SELL_ITEM`, `_PLACE_BID` and
+  `_REMOVE_ITEM`, and the module serves every answer and notice a client
+  gets (module/PROTOCOL.md, the auction table; at most 200 rows a list). The
+  SDK has `openAuctionHouse`, `searchAuctions` (the client's filters, 50 rows
+  a page), `myAuctions`, `myBids`, `postAuction`, `bidAuction`,
+  `buyoutAuction` and `cancelAuction`, and `state.auctionHouse()` with the
+  outbid, won, sold and expired notices. The server drops most bad bids
+  without a word, so a call checks what a client can see first and otherwise
+  answers `no_answer` with what the silence can mean. An auction house mail
+  reads as a sentence where it showed the server's codes, with
+  `auction: { kind, bid, deposit, cut, … }` beside it. The session record's
+  free-text scrub covers the hex guid such a mail's body starts with.
 - **A creature's health in view, recorded (`events` `health`).** Each
   creature of rank 1 or above that the session's client has in view gets a
   row, by guid and entry, at each change of its health in whole percent:
