@@ -161,6 +161,8 @@ describe("event frames", () => {
       "SMSG_SPELL_START",
       "SMSG_SPELL_GO",
       "SMSG_CAST_FAILED",
+      "SMSG_FISH_NOT_HOOKED",
+      "SMSG_FISH_ESCAPED",
       "SMSG_SPELL_FAILURE",
       "SMSG_SPELL_DELAYED",
       "SMSG_PERIODICAURALOG",
