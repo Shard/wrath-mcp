@@ -59,6 +59,9 @@ import {
   type PartyCommandResultData,
   type SellItemData,
   type SendMailResultData,
+  type AuctionCommandResultData,
+  type AuctionHelloData,
+  type AuctionListData,
   type ShowFrameData,
   type SpellFailureData,
   type SpellGoData,
@@ -124,6 +127,8 @@ import {
 } from "./events";
 import { noteRequest, settleOnLaterTurns } from "./turn";
 import {
+  auctionDeposit,
+  auctionErrorText,
   mailResultText,
   npcRolesOf,
   partyResultText,
@@ -136,6 +141,8 @@ import {
   StateCache,
   canonicalWord,
   caseFoldedVocabulary,
+  type AuctionHouseState,
+  type AuctionRow,
   type BagSlotItem,
   type BankContents,
   type BindPoint,
@@ -3647,6 +3654,51 @@ const QUEST_POI_FRESH_MS = 1_000;
  */
 const QUEST_POI_PER_SECOND = 10;
 
+/** `MAX_AUCTIONS_PER_PAGE`: the rows of one search page, and the most the server leaves unsorted. */
+const AUCTION_PAGE_ROWS = 50;
+/**
+ * `AuctionSortOrder` and the "reversed" byte that sorts it smallest first:
+ * the core's comparisons (`SearchableAuctionEntry::CompareAuctionEntry`)
+ * run one way for some columns and the other for the rest.
+ */
+const AUCTION_SORT_COLUMNS: Readonly<Record<AuctionSort, { column: number; ascendingFlag: 0 | 1 }>> = {
+  buyout: { column: 10, ascendingFlag: 1 },
+  bid: { column: 8, ascendingFlag: 0 },
+  name: { column: 5, ascendingFlag: 0 },
+  level: { column: 0, ascendingFlag: 0 },
+  quality: { column: 1, ascendingFlag: 1 },
+  timeLeft: { column: 3, ascendingFlag: 1 },
+  count: { column: 9, ascendingFlag: 1 },
+  seller: { column: 7, ascendingFlag: 0 },
+};
+
+/** Two listed auctions in ascending order of a sort word, by the values the server's own sort reads. */
+function compareAuctions(sort: AuctionSort, a: AuctionRow, b: AuctionRow): number {
+  const text = (x: string | undefined, y: string | undefined): number => ((x ?? "") < (y ?? "") ? -1 : (x ?? "") > (y ?? "") ? 1 : 0);
+  switch (sort) {
+    case "buyout":
+      return (a.buyout ?? 0) - (b.buyout ?? 0);
+    case "bid":
+      return (a.bid ?? a.minBid) - (b.bid ?? b.minBid);
+    case "name":
+      return text(a.name?.toLowerCase(), b.name?.toLowerCase());
+    case "level":
+      return (a.requiredLevel ?? 0) - (b.requiredLevel ?? 0);
+    case "quality":
+      return (a.quality ?? 0) - (b.quality ?? 0);
+    case "timeLeft":
+      return a.minutesLeft - b.minutesLeft;
+    case "count":
+      return a.count - b.count;
+    case "seller":
+      return text(a.sellerName, b.sellerName);
+  }
+}
+
+/** `MAX_MONEY_AMOUNT`: the most copper a character, and so a price, can hold. */
+const MAX_COPPER = 0x7fffffff - 1;
+const isCopper = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= MAX_COPPER;
+
 /** How long `createSession` waits for the login's own position after the module's answer, in ms. */
 const SESSION_POSITION_WAIT_MS = 3_000;
 
@@ -4607,6 +4659,71 @@ export type MailResult =
   | { ok: false; status: "no_mailbox" | "no_item"; hint: string }
   /** The SDK sent nothing: the cached positions put the open mailbox out of reach (`distance`, in yards). */
   | { ok: false; status: "too_far"; distance: number; hint: string };
+
+export interface AuctionOptions {
+  /** How long to wait for the server's answer, in ms. Default 10000 for a list, 5000 for a post, bid or cancel. */
+  timeout?: number;
+}
+
+/** What `searchAuctions` can sort by. */
+export const AUCTION_SORTS = ["buyout", "bid", "name", "level", "quality", "timeLeft", "count", "seller"] as const;
+export type AuctionSort = (typeof AUCTION_SORTS)[number];
+const AUCTION_SORT_WORDS = caseFoldedVocabulary(AUCTION_SORTS);
+
+/** The filters of the client's browse tab. Every one left out matches anything. */
+export interface AuctionSearchOptions extends AuctionOptions {
+  /** Part of the item's name, any case. */
+  name?: string;
+  /** The item's required level, at least and at most. The server reads `maxLevel` only with a `minLevel`. */
+  minLevel?: number;
+  maxLevel?: number;
+  /** Item class, subclass and equip slot, numbered as the item's own `class`, `subClass` and `inventoryType`. */
+  class?: number;
+  subClass?: number;
+  inventoryType?: number;
+  /** The lowest quality: 0 poor, 1 common, 2 uncommon, 3 rare, 4 epic. */
+  quality?: number;
+  /** Only what this character can use now. */
+  usable?: boolean;
+  /** Default "buyout", cheapest first; an auction with no buyout sorts as 0. */
+  sort?: AuctionSort;
+  descending?: boolean;
+  /** The first row to return: 0, then the last answer's `nextOffset`. */
+  offset?: number;
+}
+
+/** What to post, and for how much: copper for the whole stack. */
+export interface PostAuctionOptions extends AuctionOptions {
+  /** The starting bid. */
+  bid: number;
+  buyout?: number;
+  /** 12, 24 or 48. Default 24. */
+  hours?: 12 | 24 | 48;
+  /** How many of the stack to post. Default all of it. */
+  count?: number;
+}
+
+/** The SDK sent nothing: no auction house is open, or the auctioneer is out of reach (`distance`, in yards). */
+export type AuctionNotAtHouse = { ok: false; status: "no_auctioneer"; hint: string } | { ok: false; status: "too_far"; distance: number; hint: string };
+
+/** One page of auctions. `total` counts every match; `nextOffset` is the next page's `offset`, undefined on the last. */
+export type AuctionListResult =
+  | { ok: true; status: "listed"; auctions: AuctionRow[]; total: number; nextOffset: number | undefined }
+  | AuctionNotAtHouse;
+
+/** What the server said of a post, a bid or a cancel, or why the SDK did not send it. */
+export type AuctionRefusal =
+  | { ok: false; status: "refused"; error: number; hint: string }
+  /** The SDK sent nothing: a check the client makes itself, because the server drops such a call without a word. */
+  | { ok: false; status: "no_item" | "bid_too_low" | "not_enough_money" | "not_listed" | "no_buyout"; hint: string }
+  /** The call went out and the server said nothing, which is how it refuses most of them. */
+  | { ok: false; status: "no_answer"; hint: string }
+  | AuctionNotAtHouse;
+
+/** `deposit` is the copper the client's sell tab shows for the stack, taken at posting; undefined when the item's vendor price is not known. */
+export type PostAuctionResult = { ok: true; status: "posted"; auctionId: number; deposit: number | undefined } | AuctionRefusal;
+export type BidAuctionResult = { ok: true; status: "bid" | "bought"; auctionId: number } | AuctionRefusal;
+export type CancelAuctionResult = { ok: true; status: "cancelled"; auctionId: number } | AuctionRefusal;
 
 export interface BankOptions {
   /** How long to wait for the item to move (or the server to refuse), in ms. Default 10000. */
@@ -9293,6 +9410,269 @@ export class WrathClient {
     return this.waitMailResult("deleteMail", 4, sinceSeq, options.timeout ?? 10_000, `deleteMail(${mailId})`);
   }
 
+  // -------------------------------------------------------------- auction
+
+  private static readonly NO_AUCTIONEER =
+    'no auction house is open — walk to an auctioneer (state.units({ role: "auctioneer" })) and call openAuctionHouse(guid) first';
+
+  /** Auction lists run one at a time, spaced by the wait the server asks for: the replies carry nothing that says which search they answer. */
+  private auctionQueue: Promise<void> = Promise.resolve();
+  private auctionListAt = 0;
+
+  /** The auctioneer the house is open at, or the refusal, recorded on the harness channel first. */
+  private auctioneer(call: string): { guid: string } | { refusal: AuctionNotAtHouse } {
+    const guid = this.state.auctionHouse()?.guid;
+    if (guid === undefined) {
+      this.noteActionHint(call, "no_auctioneer", WrathClient.NO_AUCTIONEER);
+      return { refusal: { ok: false, status: "no_auctioneer", hint: WrathClient.NO_AUCTIONEER } };
+    }
+    const far = this.outOfReach(guid, "auctioneer");
+    if (far === undefined) return { guid };
+    this.noteActionHint(call, "too_far", far.hint);
+    return { refusal: { ok: false, status: "too_far", distance: far.distance, hint: far.hint } };
+  }
+
+  /** Open the auction house at an auctioneer (`MSG_AUCTION_HELLO`, answered with the same opcode; also `state.auctionHouse()`). */
+  async openAuctionHouse(npcGuid: GuidOrUnit, options: AuctionOptions = {}): Promise<WithResolved<AuctionHouseState>> {
+    return this.byName(npcGuid, "openAuctionHouse(npcGuid)", async (id) => {
+      const far = this.outOfReach(id, "auctioneer");
+      if (far !== undefined) throw new Error(`openAuctionHouse(${id}): ${far.hint} (nothing was sent)`);
+      const sinceSeq = this.events.recent(1)[0]?.seq;
+      await this.raw("MSG_AUCTION_HELLO", [{ guid: id }]);
+      await this.waitEvent(
+        (e) => isEvent(e, "MSG_AUCTION_HELLO") && !isDecodeError(e.data) && guidKey((e.data as AuctionHelloData).guid) === id && (sinceSeq === undefined || e.seq > sinceSeq),
+        { timeout: options.timeout ?? 10_000, description: `the MSG_AUCTION_HELLO for ${id} (is it an auctioneer — state.units({ role: "auctioneer" }) — within ~${INTERACT_RANGE}y, and are you alive?)` },
+      );
+      return this.state.auctionHouse()!;
+    });
+  }
+
+  /** Send one list request in turn and answer its rows, each auction once, with item and seller names joined. */
+  private async auctionList(call: string, opcode: string, fields: (auctioneer: string) => RawField[], reply: string, timeout: number): Promise<{ auctions: AuctionRow[]; data: AuctionListData } | AuctionNotAtHouse> {
+    const before = this.auctionQueue;
+    let done!: () => void;
+    this.auctionQueue = new Promise((resolve) => (done = resolve));
+    try {
+      await before;
+      const wait = this.auctionListAt - Date.now();
+      if (wait > 0) await this.sleepAborting(wait, "the auction house's wait between searches");
+      const at = this.auctioneer(call);
+      if ("refusal" in at) return at.refusal;
+      const sinceSeq = this.events.recent(1)[0]?.seq;
+      await this.raw(opcode, fields(at.guid));
+      const listed = await this.waitEvent(
+        (e) => e.opcode === reply && !isDecodeError(e.data) && (sinceSeq === undefined || e.seq > sinceSeq),
+        { timeout, description: `the ${reply} answering ${call} (the server says nothing when the auctioneer is not within ~${INTERACT_RANGE}y or you are dead)` },
+      );
+      const data = listed.data as AuctionListData;
+      this.auctionListAt = Date.now() + data.searchDelayMs;
+      await this.nameAuctions(data, listed.seq, timeout);
+      const rows = new Map(data.auctions.map((d) => [d.auctionId, d] as const));
+      return { auctions: [...rows.values()].map((d) => this.state.auctionRowOf(d)), data };
+    } finally {
+      done();
+    }
+  }
+
+  /** Ask for the sellers' names a client asks for as it draws a list, and wait briefly for those and the items'. */
+  private async nameAuctions(data: AuctionListData, sinceSeq: number, timeout: number): Promise<void> {
+    const sellers = [...new Set(data.auctions.map((d) => d.ownerGuid))].filter((g) => this.state.nameOf(g) === undefined);
+    for (const guid of sellers) await this.raw("CMSG_NAME_QUERY", [{ guid }]);
+    const named = (): boolean => sellers.every((g) => this.state.nameOf(g) !== undefined) && data.auctions.every((d) => this.state.items.has(d.itemId));
+    if (named()) return;
+    await this.waitEvent((e) => e.seq > sinceSeq && named(), { timeout: Math.min(timeout, 3_000), description: "the item and seller names of the auctions listed" }).catch(() => undefined);
+  }
+
+  /**
+   * Search the open auction house (`CMSG_AUCTION_LIST_ITEMS`), a page of at
+   * most 50 rows at a time. Nothing is asked for beyond the page.
+   */
+  async searchAuctions(options: AuctionSearchOptions = {}): Promise<AuctionListResult> {
+    const sort = options.sort === undefined ? "buyout" : canonicalWord(AUCTION_SORT_WORDS, options.sort);
+    if (sort === undefined) throw new TypeError(`searchAuctions: sort ${JSON.stringify(options.sort)} is not one of ${AUCTION_SORTS.join(", ")}`);
+    if (options.maxLevel !== undefined && !options.minLevel) throw new TypeError("searchAuctions: the server reads maxLevel only beside a minLevel of 1 or more — pass both");
+    const offset = options.offset ?? 0;
+    if (!Number.isInteger(offset) || offset < 0) throw new TypeError(`searchAuctions: offset ${offset} is not a row number — pass 0, or the last answer's nextOffset`);
+    const descending = options.descending === true;
+    const { column, ascendingFlag } = AUCTION_SORT_COLUMNS[sort];
+    const any = 0xffffffff;
+    const got = await this.auctionList(
+      "searchAuctions",
+      "CMSG_AUCTION_LIST_ITEMS",
+      (guid) => [
+        { guid },
+        { u32: offset },
+        { cstring: (options.name ?? "").trim() },
+        { u8: options.minLevel ?? 0 },
+        { u8: options.maxLevel ?? 0 },
+        { u32: options.inventoryType ?? any },
+        { u32: options.class ?? any },
+        { u32: options.subClass ?? any },
+        { u32: options.quality ?? any },
+        { u8: options.usable === true ? 1 : 0 },
+        { u8: 0 },
+        { u8: 1 },
+        { u8: column },
+        { u8: descending ? 1 - ascendingFlag : ascendingFlag },
+      ],
+      "SMSG_AUCTION_LIST_RESULT",
+      options.timeout ?? 10_000,
+    );
+    if ("ok" in got) return got;
+    // The server sorts only what does not fit one page; the client sorts the rest itself.
+    if (got.data.total <= AUCTION_PAGE_ROWS) got.auctions.sort((a, b) => (descending ? -1 : 1) * compareAuctions(sort, a, b));
+    const next = offset + got.data.count;
+    return { ok: true, status: "listed", auctions: got.auctions, total: got.data.total, nextOffset: got.data.count > 0 && next < got.data.total ? next : undefined };
+  }
+
+  /** This character's own auctions in this house (`CMSG_AUCTION_LIST_OWNER_ITEMS`). */
+  async myAuctions(options: AuctionOptions = {}): Promise<AuctionListResult> {
+    const got = await this.auctionList("myAuctions", "CMSG_AUCTION_LIST_OWNER_ITEMS", (guid) => [{ guid }, { u32: 0 }], "SMSG_AUCTION_OWNER_LIST_RESULT", options.timeout ?? 10_000);
+    if ("ok" in got) return got;
+    return { ok: true, status: "listed", auctions: got.auctions, total: got.data.total, nextOffset: undefined };
+  }
+
+  /**
+   * The auctions this character is winning, and those it was outbid on this
+   * session that still run (`CMSG_AUCTION_LIST_BIDDER_ITEMS`; the client
+   * names the outbid ones, the server does not remember them).
+   */
+  async myBids(options: AuctionOptions = {}): Promise<AuctionListResult> {
+    const outbid = [...new Set((this.state.auctionHouse()?.notices ?? []).filter((n) => n.kind === "outbid").map((n) => n.auctionId))];
+    const got = await this.auctionList(
+      "myBids",
+      "CMSG_AUCTION_LIST_BIDDER_ITEMS",
+      (guid) => [{ guid }, { u32: 0 }, { u32: outbid.length }, ...outbid.map((id) => ({ u32: id }))],
+      "SMSG_AUCTION_BIDDER_LIST_RESULT",
+      options.timeout ?? 10_000,
+    );
+    if ("ok" in got) return got;
+    return { ok: true, status: "listed", auctions: got.auctions, total: got.data.truncated ? got.data.total : got.auctions.length, nextOffset: undefined };
+  }
+
+  /** A post, bid or cancel the SDK did not send, recorded on the harness channel first. */
+  private auctionDeclined(call: string, status: "no_item" | "bid_too_low" | "not_enough_money" | "not_listed" | "no_buyout", hint: string): AuctionRefusal {
+    this.noteActionHint(call, status, hint);
+    return { ok: false, status, hint };
+  }
+
+  /** Send a post, bid or cancel and read its verdict; `silence` says what the server's silence can mean. */
+  private async auctionCommand(call: string, opcode: string, fields: RawField[], action: number, timeout: number, silence: string, refused: (error: number) => string): Promise<{ auctionId: number } | AuctionRefusal> {
+    const method = call.slice(0, call.indexOf("("));
+    const sinceSeq = this.events.recent(1)[0]?.seq;
+    await this.raw(opcode, fields);
+    let event: StreamEvent;
+    try {
+      event = await this.waitEvent(
+        (e) => isEvent(e, "SMSG_AUCTION_COMMAND_RESULT") && !isDecodeError(e.data) && (e.data as AuctionCommandResultData).action === action && (sinceSeq === undefined || e.seq > sinceSeq),
+        { timeout, description: `the SMSG_AUCTION_COMMAND_RESULT answering ${call}` },
+      );
+    } catch (e) {
+      if (!(e instanceof EventTimeoutError)) throw e;
+      const hint = `the server did not answer ${call}, which is how it refuses one: ${silence}`;
+      this.noteActionHint(method, "no_answer", hint);
+      return { ok: false, status: "no_answer", hint };
+    }
+    const d = event.data as AuctionCommandResultData;
+    if (d.error === 0) return { auctionId: d.auctionId };
+    const hint = `the server refused ${call}: ${refused(d.error)}`;
+    this.noteActionHint(method, "refused", hint);
+    return { ok: false, status: "refused", error: d.error, hint };
+  }
+
+  /**
+   * Post a carried item or stack (`CMSG_AUCTION_SELL_ITEM`): a bag/slot pair
+   * or a name, the starting bid and buyout for the whole stack in copper, and
+   * 12, 24 or 48 hours. The deposit is taken now.
+   */
+  async postAuction(item: { bag: number; slot: number } | string, options: PostAuctionOptions): Promise<PostAuctionResult> {
+    const hours = options?.hours ?? 24;
+    const { bid, buyout = 0 } = options ?? {};
+    if (!(isCopper(bid) && bid > 0)) throw new TypeError(`postAuction: bid ${bid} is not a price — pass { bid } as whole copper for the stack, 1 or more`);
+    if (!isCopper(buyout) || (buyout > 0 && buyout < bid)) throw new TypeError(`postAuction: buyout ${buyout} is not a price at or above the bid of ${bid} — whole copper for the stack, or leave it out`);
+    if (hours !== 12 && hours !== 24 && hours !== 48) throw new TypeError(`postAuction: hours ${hours} — an auction runs 12, 24 or 48 hours`);
+    const at = this.auctioneer("postAuction");
+    if ("refusal" in at) return at.refusal;
+    const carried = this.state.bag().items;
+    const where = typeof item === "string" ? resolveItemSlot(carried, item, undefined, "postAuction(item, options)", "state.bag()") : { bag: item.bag, slot: item.slot };
+    if ("refusal" in where) return this.auctionDeclined("postAuction", "no_item", where.refusal);
+    const row = carried.find((i) => i.bag === where.bag && i.slot === where.slot);
+    if (row === undefined) return this.auctionDeclined("postAuction", "no_item", `nothing is carried at bag ${where.bag} slot ${where.slot} — state.bag().items lists what is, and an item can also be given by name`);
+    const held = row.count ?? 1;
+    const count = options.count ?? held;
+    if (!Number.isInteger(count) || count < 1 || count > held) return this.auctionDeclined("postAuction", "no_item", `count ${count} is not 1 to ${held}, what the stack at bag ${row.bag} slot ${row.slot} holds`);
+    const sellPrice = row.itemId === undefined ? undefined : this.state.items.get(row.itemId)?.value.sellPrice;
+    const percent = this.state.auctionHouse()?.depositPercent;
+    const deposit = sellPrice === undefined || percent === undefined ? undefined : auctionDeposit(sellPrice, count, hours, percent);
+    const label = `postAuction(${JSON.stringify(row.name ?? `item ${row.itemId}`)})`;
+    const got = await this.auctionCommand(
+      label,
+      "CMSG_AUCTION_SELL_ITEM",
+      [{ guid: at.guid }, { u32: 1 }, { guid: row.guid }, { u32: count }, { u32: bid }, { u32: buyout }, { u32: hours * 60 }],
+      0,
+      options.timeout ?? 5_000,
+      `the auctioneer is not within ~${INTERACT_RANGE}y, or you are dead`,
+      (error) =>
+        error === 2
+          ? "this item cannot be auctioned (soulbound, a quest item, conjured, one that expires, or a bag that is not empty)"
+          : error === 3
+            ? `not enough money for the deposit${deposit === undefined ? "" : ` of ${deposit} copper`}`
+            : auctionErrorText(error),
+    );
+    return "ok" in got ? got : { ok: true, status: "posted", auctionId: got.auctionId, deposit };
+  }
+
+  /** Bid on an auction (`CMSG_AUCTION_PLACE_BID`): total copper, taken now and mailed back when someone bids more. At or above the buyout it buys. */
+  async bidAuction(auctionId: number, copper: number, options: AuctionOptions = {}): Promise<BidAuctionResult> {
+    if (!(isCopper(copper) && copper > 0)) throw new TypeError(`bidAuction: ${copper} is not a price — pass whole copper, 1 or more`);
+    return this.placeBid("bidAuction", auctionId, copper, options);
+  }
+
+  /** Buy an auction at its buyout price, as last listed (`CMSG_AUCTION_PLACE_BID` at that price). */
+  async buyoutAuction(auctionId: number, options: AuctionOptions = {}): Promise<BidAuctionResult> {
+    const row = this.state.auctionListed(auctionId);
+    if (row === undefined) return this.auctionDeclined("buyoutAuction", "not_listed", `auction ${auctionId} is not one you have listed, so its price is not known — searchAuctions() lists auctions with their auctionId`);
+    if (row.buyout === undefined) return this.auctionDeclined("buyoutAuction", "no_buyout", `the seller of auction ${auctionId} set no buyout — bidAuction(${auctionId}, ${row.minBid}) is the least bid`);
+    return this.placeBid("buyoutAuction", auctionId, row.buyout, options);
+  }
+
+  /** The bid both calls send, after the checks a client makes: the server drops a bid that fails one without a word. */
+  private async placeBid(call: string, auctionId: number, copper: number, options: AuctionOptions): Promise<BidAuctionResult> {
+    const at = this.auctioneer(call);
+    if ("refusal" in at) return at.refusal;
+    const row = this.state.auctionListed(auctionId);
+    const buys = row?.buyout !== undefined && copper >= row.buyout;
+    if (row !== undefined && !row.mine && !buys && copper < row.minBid) return this.auctionDeclined(call, "bid_too_low", `${copper} copper is under the least bid on auction ${auctionId}, ${row.minBid}`);
+    const money = this.state.money?.value;
+    if (row?.mine !== true && money !== undefined && money < copper) return this.auctionDeclined(call, "not_enough_money", `you have ${money} copper and this needs ${copper}`);
+    const got = await this.auctionCommand(
+      `${call}(${auctionId})`,
+      "CMSG_AUCTION_PLACE_BID",
+      [{ guid: at.guid }, { u32: auctionId }, { u32: copper }],
+      2,
+      options.timeout ?? 5_000,
+      `someone has bid more since you listed it, you cannot pay the bid, the auctioneer is not within ~${INTERACT_RANGE}y, or you are dead`,
+      (error) => (error === 4 ? "that auction is not in this house: sold, ended or cancelled" : auctionErrorText(error)),
+    );
+    return "ok" in got ? got : { ok: true, status: buys ? "bought" : "bid", auctionId: got.auctionId };
+  }
+
+  /** Cancel an own auction (`CMSG_AUCTION_REMOVE_ITEM`): the item comes back by mail, the deposit does not, and one with a bid on it costs the house's cut of that bid. */
+  async cancelAuction(auctionId: number, options: AuctionOptions = {}): Promise<CancelAuctionResult> {
+    const at = this.auctioneer("cancelAuction");
+    if ("refusal" in at) return at.refusal;
+    const got = await this.auctionCommand(
+      `cancelAuction(${auctionId})`,
+      "CMSG_AUCTION_REMOVE_ITEM",
+      [{ guid: at.guid }, { u32: auctionId }],
+      1,
+      options.timeout ?? 5_000,
+      `the auction has a bid and you cannot pay the house's cut of it, the auctioneer is not within ~${INTERACT_RANGE}y, or you are dead`,
+      (error) => (error === 2 ? "it is not an auction of yours in this house (sold, ended, cancelled, or another player's)" : auctionErrorText(error)),
+    );
+    return "ok" in got ? got : { ok: true, status: "cancelled", auctionId: got.auctionId };
+  }
+
   // ----------------------------------------------------------------- bank
 
   /** Open the bank at a banker (`CMSG_BANKER_ACTIVATE`) and return it once the frame opens (`SMSG_SHOW_BANK`; also `state.bank()`). */
@@ -12796,6 +13176,12 @@ export const CLIENT_PLUMBING: ReadonlySet<string> = new Set([
   "petGuidOrRefuse",
   "petCommand",
   "nameMailSenders",
+  "nameAuctions",
+  "auctioneer",
+  "auctionList",
+  "auctionCommand",
+  "auctionDeclined",
+  "placeBid",
   "questDetailsFrom",
   "rewardChoices",
   "petRefusal",

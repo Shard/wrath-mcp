@@ -253,6 +253,74 @@ export type MailListResultData = z.infer<typeof mailListResultDataSchema>;
 export const buyBankSlotResultDataSchema = z.looseObject({ result: z.number() });
 export type BuyBankSlotResultData = z.infer<typeof buyBankSlotResultDataSchema>;
 
+// --------------------------------------------------------------- auction
+
+/** `MSG_AUCTION_HELLO`: the auction house opened at `guid`; the percentages are the client's `AuctionHouse.dbc` row for `houseId`. */
+export const auctionHelloDataSchema = z.looseObject({
+  guid: guidSchema,
+  houseId: z.number(),
+  enabled: z.boolean(),
+  depositPercent: z.number().optional(),
+  cutPercent: z.number().optional(),
+});
+export type AuctionHelloData = z.infer<typeof auctionHelloDataSchema>;
+
+/** `SMSG_AUCTION_COMMAND_RESULT`: `action` 0 sell, 1 cancel, 2 bid or buyout; `error` an `AuctionError` (`auctionErrorText` names them), 0 ok. A refusal carries `auctionId` 0. */
+export const auctionCommandResultDataSchema = z.looseObject({
+  auctionId: z.number(),
+  action: z.number(),
+  error: z.number(),
+});
+export type AuctionCommandResultData = z.infer<typeof auctionCommandResultDataSchema>;
+
+/** One listed auction. `bid` 0 is no bid yet, `buyout` 0 none, `minIncrement` the least raise over `bid`. */
+export const auctionRowSchema = z.looseObject({
+  auctionId: z.number(),
+  itemId: z.number(),
+  count: z.number(),
+  randomPropertyId: z.number().optional(),
+  suffixName: z.string().optional(),
+  suffixFactor: z.number().optional(),
+  enchants: z.array(z.looseObject({ slot: z.number(), enchantId: z.number(), text: z.string().optional() })).optional(),
+  ownerGuid: guidSchema,
+  startBid: z.number(),
+  minIncrement: z.number(),
+  buyout: z.number(),
+  timeLeftMs: z.number(),
+  bidderGuid: guidSchema,
+  bid: z.number(),
+});
+export type AuctionRowData = z.infer<typeof auctionRowSchema>;
+
+/** The three auction lists (`SMSG_AUCTION_LIST_RESULT`, `_OWNER_LIST_RESULT`, `_BIDDER_LIST_RESULT`): `count` rows in the packet, `total` matches in the house. */
+export const auctionListDataSchema = z.looseObject({
+  count: z.number(),
+  total: z.number(),
+  searchDelayMs: z.number(),
+  truncated: z.boolean(),
+  auctions: z.array(auctionRowSchema),
+});
+export type AuctionListData = z.infer<typeof auctionListDataSchema>;
+
+/** `SMSG_AUCTION_BIDDER_NOTIFICATION`: outbid (the new bidder and bid), or won (this character's own guid, `bid` 0). */
+export const auctionBidderNotificationDataSchema = z.looseObject({
+  houseId: z.number(),
+  auctionId: z.number(),
+  bidderGuid: guidSchema,
+  bid: z.number(),
+  minIncrement: z.number(),
+  itemId: z.number(),
+});
+export type AuctionBidderNotificationData = z.infer<typeof auctionBidderNotificationDataSchema>;
+
+/** `SMSG_AUCTION_OWNER_NOTIFICATION`: an own auction sold for `bid`, or expired unsold (`bid` 0). */
+export const auctionOwnerNotificationDataSchema = z.looseObject({
+  auctionId: z.number(),
+  bid: z.number(),
+  itemId: z.number(),
+});
+export type AuctionOwnerNotificationData = z.infer<typeof auctionOwnerNotificationDataSchema>;
+
 // ----------------------------------------------------------------- trade
 
 /** `SMSG_TRADE_STATUS`: a `TradeStatus` code (`tradeStatusText` names them) with the fields that status carries. */
