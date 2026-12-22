@@ -43,7 +43,7 @@ export async function buildExecutable(o: BuildOptions): Promise<void> {
   const built = await Bun.build({
     entrypoints: [join(ROOT, "mcp", "src", "exe.ts")],
     target: "bun",
-    // Bytecode is CommonJS on this Bun.
+    // ESM: the default for bytecode is CommonJS, which has no top-level await.
     ...(o.bytecode !== false ? { bytecode: true, format: "esm" as const } : {}),
     minify: o.minify === true ? { whitespace: true, syntax: true, identifiers: false } : false,
     define: { WRATH_MCP_NOTICES: JSON.stringify(notices()) },
