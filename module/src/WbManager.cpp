@@ -1290,6 +1290,20 @@ namespace WrathBench
         { "CMSG_MAIL_MARK_AS_READ", CMSG_MAIL_MARK_AS_READ },
         { "CMSG_MAIL_DELETE", CMSG_MAIL_DELETE },
         { "CMSG_MAIL_RETURN_TO_SENDER", CMSG_MAIL_RETURN_TO_SENDER },
+        // auction house (AuctionHouseHandler.cpp; bodies in PROTOCOL.md). The
+        // hello opens the frame and is bidirectional, as
+        // MSG_TALENT_WIPE_CONFIRM is; a buyout is CMSG_AUCTION_PLACE_BID at
+        // the buyout price. Every handler checks an auctioneer within
+        // interaction range, and answers anything else with silence.
+        // CMSG_AUCTION_LIST_PENDING_SALES is left out: the core's answer is
+        // always an empty list.
+        { "MSG_AUCTION_HELLO", MSG_AUCTION_HELLO },
+        { "CMSG_AUCTION_LIST_ITEMS", CMSG_AUCTION_LIST_ITEMS },
+        { "CMSG_AUCTION_LIST_OWNER_ITEMS", CMSG_AUCTION_LIST_OWNER_ITEMS },
+        { "CMSG_AUCTION_LIST_BIDDER_ITEMS", CMSG_AUCTION_LIST_BIDDER_ITEMS },
+        { "CMSG_AUCTION_SELL_ITEM", CMSG_AUCTION_SELL_ITEM },
+        { "CMSG_AUCTION_PLACE_BID", CMSG_AUCTION_PLACE_BID },
+        { "CMSG_AUCTION_REMOVE_ITEM", CMSG_AUCTION_REMOVE_ITEM },
         // party
         { "CMSG_GROUP_INVITE", CMSG_GROUP_INVITE },
         { "CMSG_GROUP_ACCEPT", CMSG_GROUP_ACCEPT },
@@ -11207,6 +11221,66 @@ namespace WrathBench
         w.Add("durationMs", duration);
     }
 
+    // The three auction lists (AuctionHouseSearcher.cpp), one layout: u32
+    // rows, then per row SearchableAuctionEntry::BuildAuctionInfo (u32 auction
+    // id, u32 item entry, 7 x (u32 enchant id, u32 duration, u32 charges),
+    // i32 random property, u32 suffix factor, u32 count, u32 charges, u32 0,
+    // u64 owner guid, u32 starting bid, u32 minimum raise over the current bid
+    // (0 with no bid), u32 buyout (0 none), u32 ms left, u64 bidder guid, u32
+    // current bid), then u32 matches in the whole house and u32 ms to wait
+    // before the next search. A search is a page of 50; the owner and bidder
+    // lists, and a raw search with the get-all flag, are as long as the house
+    // is, so the rows served stop at Bounds::kAuctionRowsMax with `truncated`
+    // and `count` still says how many the packet carried.
+    static void DecodeAuctionList(WorldPacket& p, Json::Writer& w, std::vector<uint32_t>& itemEntries)
+    {
+        uint32 count; p >> count;
+        std::string rows = "[";
+        for (uint32 i = 0; i < count; ++i)
+        {
+            uint32 auctionId, entry; p >> auctionId >> entry;
+            std::string enchants = "[";
+            for (uint32 slot = 0; slot < MAX_INSPECTED_ENCHANTMENT_SLOT; ++slot)
+            {
+                uint32 id, duration, charges; p >> id >> duration >> charges;
+                if (!id)
+                    continue;
+                Json::Writer e;
+                e.Add("slot", slot).Add("enchantId", id);
+                if (SpellItemEnchantmentEntry const* row = sSpellItemEnchantmentStore.LookupEntry(id))
+                    if (row->description[0] && *row->description[0])
+                        e.Add("text", row->description[0]);
+                if (enchants.size() > 1) enchants += ',';
+                enchants += e.Str();
+            }
+            enchants += "]";
+            int32 randProp; uint32 suffix, stack, charges, flags; uint64 owner, bidder;
+            uint32 startBid, raise, buyout, timeLeft, bid;
+            p >> randProp >> suffix >> stack >> charges >> flags >> owner >> startBid >> raise >> buyout
+              >> timeLeft >> bidder >> bid;
+            if (i >= Bounds::kAuctionRowsMax)
+                continue; // read past, so the totals after the rows are still found
+            Json::Writer r;
+            r.Add("auctionId", auctionId).Add("itemId", entry).Add("count", stack);
+            if (randProp)
+            {
+                AppendRandomProperty(r, randProp);
+                r.Add("suffixFactor", suffix);
+            }
+            if (enchants.size() > 2)
+                r.Raw("enchants", enchants);
+            r.AddGuid("ownerGuid", (uint64_t)owner).Add("startBid", startBid).Add("minIncrement", raise)
+             .Add("buyout", buyout).Add("timeLeftMs", timeLeft).AddGuid("bidderGuid", (uint64_t)bidder).Add("bid", bid);
+            if (i) rows += ',';
+            rows += r.Str();
+            itemEntries.push_back(entry);
+        }
+        rows += "]";
+        uint32 total, delay; p >> total >> delay;
+        w.Add("count", count).Add("total", total).Add("searchDelayMs", delay)
+         .Add("truncated", count > Bounds::kAuctionRowsMax).Raw("auctions", rows);
+    }
+
     bool Manager::DecodeEvent(BenchSession& s, WorldSession* ws, uint16_t opcode,
         WorldPacket const& packet, std::string& name, std::string& dataJson)
     {
@@ -12867,6 +12941,70 @@ namespace WrathBench
                     }
                     mails += "]";
                     w.Add("total", total).Add("count", (uint32)count).Raw("mails", mails);
+                    break;
+                }
+                // ------------------------------------------------ auction
+                // AuctionHouseHandler / AuctionHouseSearcher. The core never
+                // sends SMSG_AUCTION_REMOVED_NOTIFICATION (no builder).
+                case MSG_AUCTION_HELLO:
+                {
+                    // WorldSession::SendAuctionHello: u64 auctioneer guid, u32
+                    // AuctionHouse.dbc id, u8 enabled. The two percentages are
+                    // the client's own row for that id, what its sell tab
+                    // works the deposit out from.
+                    name = "MSG_AUCTION_HELLO";
+                    uint64 guid; uint32 houseId; uint8 enabled;
+                    p >> guid >> houseId >> enabled;
+                    w.AddGuid("guid", (uint64_t)guid).Add("houseId", houseId).Add("enabled", enabled != 0);
+                    if (AuctionHouseEntry const* house = sAuctionHouseStore.LookupEntry(houseId))
+                        w.Add("depositPercent", house->depositPercent).Add("cutPercent", house->cutPercent);
+                    break;
+                }
+                case SMSG_AUCTION_COMMAND_RESULT:
+                {
+                    // WorldSession::SendAuctionCommandResult: u32 auction id
+                    // (0 on a refusal), u32 AuctionAction (0 sell, 1 cancel, 2
+                    // bid), u32 AuctionError (0 ok), and a u32 only when the
+                    // error is 0 and the action is not a sell.
+                    name = "SMSG_AUCTION_COMMAND_RESULT";
+                    uint32 auctionId, action, error;
+                    p >> auctionId >> action >> error;
+                    w.Add("auctionId", auctionId).Add("action", action).Add("error", error);
+                    break;
+                }
+                case SMSG_AUCTION_LIST_RESULT:
+                case SMSG_AUCTION_OWNER_LIST_RESULT:
+                case SMSG_AUCTION_BIDDER_LIST_RESULT:
+                    name = opcode == SMSG_AUCTION_LIST_RESULT ? "SMSG_AUCTION_LIST_RESULT"
+                        : opcode == SMSG_AUCTION_OWNER_LIST_RESULT ? "SMSG_AUCTION_OWNER_LIST_RESULT"
+                        : "SMSG_AUCTION_BIDDER_LIST_RESULT";
+                    DecodeAuctionList(p, w, itemEntries);
+                    break;
+                case SMSG_AUCTION_BIDDER_NOTIFICATION:
+                {
+                    // WorldSession::SendAuctionBidderNotification: u32 house
+                    // id, u32 auction id, u64 bidder guid, u32 bid, u32
+                    // minimum raise, u32 item entry, u32 0. Outbid carries the
+                    // new bidder and the new bid; won carries this
+                    // character's own guid and a bid of 0.
+                    name = "SMSG_AUCTION_BIDDER_NOTIFICATION";
+                    uint32 houseId, auctionId, bid, raise, entry; uint64 bidder;
+                    p >> houseId >> auctionId >> bidder >> bid >> raise >> entry;
+                    w.Add("houseId", houseId).Add("auctionId", auctionId).AddGuid("bidderGuid", (uint64_t)bidder)
+                     .Add("bid", bid).Add("minIncrement", raise).Add("itemId", entry);
+                    itemEntries.push_back(entry);
+                    break;
+                }
+                case SMSG_AUCTION_OWNER_NOTIFICATION:
+                {
+                    // WorldSession::SendAuctionOwnerNotification: u32 auction
+                    // id, u32 bid (the sale price; 0 when it expired unsold),
+                    // u32 0, u64 0, u32 item entry, u32 0, f32 0.
+                    name = "SMSG_AUCTION_OWNER_NOTIFICATION";
+                    uint32 auctionId, bid, unk, entry; uint64 unkGuid;
+                    p >> auctionId >> bid >> unk >> unkGuid >> entry;
+                    w.Add("auctionId", auctionId).Add("bid", bid).Add("itemId", entry);
+                    itemEntries.push_back(entry);
                     break;
                 }
                 // ------------------------------------------------- bank
