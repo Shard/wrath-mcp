@@ -172,7 +172,7 @@ static void Stall()
 // run it: a tick applies the packets of the tick before, then runs the
 // request, then the walker. `own` starts the new walk at the walker's point
 // with its clock; without it, at the server's (what it used to do). Returns
-// how far the server has the body at the end.
+// how far the walker got, the point a stop would be sent at.
 static float Resend(int64_t everyMs, int64_t tickMs, int64_t totalMs, bool own)
 {
     float const pace = 7.0f;
