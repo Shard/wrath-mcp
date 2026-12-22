@@ -854,10 +854,6 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Fixed
 
-- **Another unit's teleport is seen.** The module serves `MSG_MOVE_TELEPORT`,
-  which tells a client that a player or creature in view was moved within the
-  map (a blink, a port). Without it the unit stayed where it had been until its
-  next step, in `state.units()` and for every range check read from it.
 - **Nothing walks while the server holds the character.** A client told it may
   not move (`SMSG_CLIENT_CONTROL_UPDATE` with `allowMove` 0 for its own
   character: a fear, a confusion, the end of an arena match) takes no input

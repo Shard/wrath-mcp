@@ -11113,7 +11113,6 @@ namespace WrathBench
             case MSG_MOVE_STOP_SWIM:          return "MSG_MOVE_STOP_SWIM";
             case MSG_MOVE_SET_RUN_MODE:       return "MSG_MOVE_SET_RUN_MODE";
             case MSG_MOVE_SET_WALK_MODE:      return "MSG_MOVE_SET_WALK_MODE";
-            case MSG_MOVE_TELEPORT:           return "MSG_MOVE_TELEPORT";
             case MSG_MOVE_TELEPORT_ACK:       return "MSG_MOVE_TELEPORT_ACK";
             default:                          return "MSG_MOVE";
         }
@@ -11820,10 +11819,6 @@ namespace WrathBench
                 case MSG_MOVE_STOP_TURN: case MSG_MOVE_SET_FACING: case MSG_MOVE_HEARTBEAT:
                 case MSG_MOVE_FALL_LAND: case MSG_MOVE_START_SWIM: case MSG_MOVE_STOP_SWIM:
                 case MSG_MOVE_SET_RUN_MODE: case MSG_MOVE_SET_WALK_MODE:
-                // Another unit's same-map teleport (Unit::SendTeleportPacket:
-                // a blink, a port, an arena's lift): the same shape, `pos`
-                // where it arrived.
-                case MSG_MOVE_TELEPORT:
                 // The server's side of a same-map teleport (Player::
                 // SendTeleportAckPacket): the bench character's own guid and
                 // the arrival point, which the server relocated to before

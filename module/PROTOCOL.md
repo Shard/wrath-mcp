@@ -1595,8 +1595,7 @@ server. The exact `opcode` strings emitted are: `MSG_MOVE_START_FORWARD`,
 `MSG_MOVE_START_TURN_LEFT`, `MSG_MOVE_START_TURN_RIGHT`, `MSG_MOVE_STOP_TURN`,
 `MSG_MOVE_SET_FACING`, `MSG_MOVE_HEARTBEAT`, `MSG_MOVE_FALL_LAND`,
 `MSG_MOVE_START_SWIM`, `MSG_MOVE_STOP_SWIM`, `MSG_MOVE_SET_RUN_MODE`,
-`MSG_MOVE_SET_WALK_MODE`, `MSG_MOVE_TELEPORT` (0x0C5: a unit teleported on
-the same map, by a blink, a port or an arena's lift, `pos` where it arrived),
+`MSG_MOVE_SET_WALK_MODE`,
 `MSG_MOVE_TELEPORT_ACK`; any other movement opcode in
 the observed set is emitted with the bare fallback name `MSG_MOVE`. The bench
 character's own synthesized movement is not echoed by the server; own position

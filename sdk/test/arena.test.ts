@@ -121,11 +121,6 @@ describe("what a match changes for units()", () => {
     expect(read(cache, FOE).reaction).toBe("friendly");
   });
 
-  test("another player's teleport within the map moves it at once", () => {
-    const cache = replay([player(FOE, ROW), frame("MSG_MOVE_TELEPORT", { guid: FOE, flags: 0, pos: { x: -1210, y: 987, z: 60, o: 1 } })]);
-    expect(read(cache, FOE)).toMatchObject({ x: -1210, y: 987, z: 60 });
-  });
-
   test("a released player reads dead in an arena and nowhere else", () => {
     const ghost = player(FOE, { ...ROW, health: 1, playerFlags: 0x10 });
     const live = player(FOE2, { ...ROW, health: 1, playerFlags: 0 });
