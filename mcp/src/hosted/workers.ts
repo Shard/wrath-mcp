@@ -19,6 +19,7 @@ import { randomBytes } from "node:crypto";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
+import { workerCommand } from "../launch";
 import type { Leaser } from "../module-auth";
 import type { ToolResult } from "../tools";
 import { WORKER_READY_PREFIX, WORKER_SECRET_ENV, type WorkerOpen } from "./worker";
@@ -104,7 +105,7 @@ export function localWorkers(o: { entry?: string; startTimeoutMs?: number; env?:
         );
       }
       // No `.env` and no `bunfig.toml` is read from anywhere: a file there could carry the port secret, or preload code.
-      const proc = Bun.spawn([process.execPath, "--no-env-file", o.entry ?? WORKER_ENTRY, "--host", "127.0.0.1", "--port", "0"], {
+      const proc = Bun.spawn(workerCommand(o.entry ?? WORKER_ENTRY, o.entry !== undefined), {
         env: localWorkerEnv(secret, o.env),
         cwd: o.cwd ?? "/",
         stdin: "ignore",

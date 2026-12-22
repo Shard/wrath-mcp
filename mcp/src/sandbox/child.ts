@@ -1682,6 +1682,9 @@ if (MULTI) Object.defineProperty(globalThis, "chars", { get: () => chars, set: (
 
 // ---------------------------------------------------------------- evaluate
 
+/** Where a snippet's package imports lead when they are not on disk: the standalone executable's alone (`standalone-modules.ts`). */
+let routeImports: (js: string) => string = (js) => js;
+
 const AsyncFunction = (async () => {}).constructor as new (...args: string[]) => (
   ...fnArgs: unknown[]
 ) => Promise<unknown>;
@@ -1831,13 +1834,13 @@ async function evaluate(id: number, code: string, deadline?: number, timeoutMs?:
     if (compiled.canTryExpression) {
       try {
         // Single-expression snippets get REPL semantics: their value comes back.
-        fn = new AsyncFunction(compiled.expressionBody + tag);
+        fn = new AsyncFunction(routeImports(compiled.expressionBody) + tag);
         body = compiled.expressionBody;
       } catch {
         fn = null;
       }
     }
-    fn ??= parsed(() => new AsyncFunction(compiled.statementsBody + tag));
+    fn ??= parsed(() => new AsyncFunction(routeImports(compiled.statementsBody) + tag));
     snippetBodies.set(id, body);
     if (snippetBodies.size > SNIPPET_HEADS_MAX) snippetBodies.delete(snippetBodies.keys().next().value as number);
     const run = fn;
@@ -2573,7 +2576,8 @@ if (program !== null && ownership !== null) {
  * this module: `startSandboxChild([myExtension])`, or with nothing for the
  * bare stack (`entry.ts`). The host sends no eval, rpc or seed before ready.
  */
-export function startSandboxChild(factories: readonly SandboxChildExtensionFactory[] = []): void {
+export function startSandboxChild(factories: readonly SandboxChildExtensionFactory[] = [], o: { routeImports?: (js: string) => string } = {}): void {
+  routeImports = o.routeImports ?? routeImports;
   extensionFactories = factories;
   // Fan-out 1: the one seat, now. Above it each seat is installed as it is opened.
   if (primary !== null) installSeat(primary);
