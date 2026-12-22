@@ -6960,6 +6960,25 @@ function toUnitPosition(pos: PositionData): UnitPosition {
 const QUEST_LOG_SLOTS = 25;
 /** The quest log's completion bit, the one the probe verified live. */
 const QUEST_STATE_COMPLETE = 1;
+
+/** Each quest log slot's id and state fields, by name. */
+const QUEST_SLOT_FIELDS = Array.from({ length: QUEST_LOG_SLOTS }, (_, slot) => [`quest${slot}Id`, `quest${slot}State`] as const);
+
+/**
+ * The quests in our own log and which of them are complete, as one string:
+ * what `StateCache.questLog` says of both without building its entries, for
+ * the client's check after every event of whether the log changed.
+ */
+export function questLogKey(fields: ReadonlyMap<string, Observed<number>>): string {
+  let key = "";
+  for (const [idField, stateField] of QUEST_SLOT_FIELDS) {
+    const id = fields.get(idField)?.value;
+    if (!id) continue;
+    const complete = ((fields.get(stateField)?.value ?? 0) & QUEST_STATE_COMPLETE) !== 0;
+    key += `${key === "" ? "" : ","}${id}:${complete ? 1 : 0}`;
+  }
+  return key;
+}
 /**
  * A quest log entry's level: the template's when it is positive, else the
  * character's (`Player::GetQuestLevel`, the core's own resolution of a quest

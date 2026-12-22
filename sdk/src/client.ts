@@ -170,6 +170,7 @@ import {
   type WorldPosition,
   toolCategoryName,
   type RequiredSkill,
+  questLogKey,
 } from "./state";
 import type { z } from "zod";
 import { isFuzzy, normaliseName, resolveName, type ResolvedRef, type ResolveTier } from "./resolve";
@@ -6279,9 +6280,9 @@ export class WrathClient {
   }
 
   private trackQuestLog(): void {
-    const log = this.state.questLog;
-    const key = log.map((q) => `${q.questId}:${q.complete ? 1 : 0}`).join(",");
+    const key = questLogKey(this.state.self.fields);
     if (key === this.questLogKey) return;
+    const log = this.state.questLog;
     const first = this.questLogKey === undefined;
     this.questLogKey = key;
     const inLog = new Set(log.map((q) => q.questId));
