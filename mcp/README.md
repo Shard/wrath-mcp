@@ -15,7 +15,7 @@ and a harness").
 ## Quickstart
 
 With a worldserver running the module (root `README.md`, "Building the module
-into a worldserver") and Bun 1.4 with `bun install --frozen-lockfile` at the
+into a worldserver") and Bun 1.5 with `bun install --frozen-lockfile` at the
 repo root:
 
 ```bash
@@ -74,7 +74,7 @@ server can do it.
   which can lease any allowed account, and stdio mode has no lesser
   credential. The server keeps it and hands the sandbox only a per-session
   secret leased with it.
-- **This repository** checked out, with Bun 1.4 (`.bun-version`) and
+- **This repository** checked out, with Bun 1.5 (`.bun-version`) and
   `bun install --frozen-lockfile` run at its root.
 - **Linux 6.7 or later**, x86-64 or arm64. The sandbox needs Landlock with
   TCP rules and refuses to start without it, so the server does not run on

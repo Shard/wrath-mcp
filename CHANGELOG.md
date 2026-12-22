@@ -559,6 +559,14 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Changed
 
+- **Bun 1.5.0, from 1.4.4.** What a snippet reads changes with it:
+  assigning to a `const` is no longer caught before the snippet runs (without
+  a program the assignment succeeds, with one it throws a `TypeError` where it
+  stands); printing an object leaves out its non-enumerable properties, so
+  `state.self` no longer shows `xp: [Getter]` and `experience: [Getter]`; and a
+  duplicate label, a second constructor, `((a)) => 1` and `new a?.()` are
+  refused by the parser, with the line. `scripts/bun-diff.ts` prints every such
+  difference between two Bun binaries.
 - **A door's state is on its row, and the rest of the door answers follow
   it.** `state.units()` rows of a door or a button carry `open`, its
   `goState` as every client in range is sent it, so a model sees a door
