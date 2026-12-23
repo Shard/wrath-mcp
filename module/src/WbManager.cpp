@@ -8666,7 +8666,10 @@ namespace WrathBench
                     m.sent.Lift(rise);
                 }
             }
-            if (m.active || s->arc.active || player->GetVehicle() || !player->IsAlive()
+            // A body lies where it is and rides on; a released ghost walks, so it
+            // boards and leaves as the living do.
+            bool const body = !player->IsAlive() && !player->HasPlayerFlag(PLAYER_FLAGS_GHOST);
+            if (m.active || s->arc.active || player->GetVehicle() || body
                 || (s->liftSentMs && nowMs - s->liftSentMs < LIFT_RETRY_MS))
                 continue;
             Transport* const aboard = player->GetTransport();
