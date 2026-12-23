@@ -1762,6 +1762,67 @@ const chaseFrom = (start: { x: number; y: number; z: number }, self: { x: number
   data: { ...monsterMove.data, pos: start, destination: { x: self.x, y: self.y, z: self.z }, durationMs: 3_600_000 },
 });
 
+describe("client: attackStart selects what it attacks", () => {
+  const OTHER = "17379391038838735001";
+  const selected = (guid: string, seq: number) => ({
+    seq,
+    opcode: "SMSG_UPDATE_OBJECT",
+    opcodeId: 0x0a9,
+    ts: Date.now(),
+    data: { blocks: 1, objects: [{ update: "values", guid: SELF_GUID, fields: { targetGuid: guid } }] },
+  });
+  const sent = (stub: StubServer) => stub.actions.map((a) => `${a.action} ${a.guid ?? ""}`.trim());
+
+  test("the selection goes out ahead of the swing, once while it holds", async () => {
+    const stub = startStub({ onConnect: () => combatWorld() });
+    const client = await inWorld(stub);
+    const ack = await client.attackStart(CREATURE_GUID);
+    expect(ack).toMatchObject({ ok: true, action: "attack_start" });
+    expect(sent(stub)).toEqual([`set_target ${CREATURE_GUID}`, `attack_start ${CREATURE_GUID}`]);
+    stub.push(JSON.stringify(selected(CREATURE_GUID, 60)));
+    await client.events.waitFor((e) => e.seq === 60, { timeout: 2000 });
+    await client.attackStop();
+    await client.attackStart(CREATURE_GUID);
+    expect(sent(stub).slice(2)).toEqual(["attack_stop", `attack_start ${CREATURE_GUID}`]);
+    client.close();
+    await stub.stop();
+  });
+
+  test("a target already set is not set again; another, a cleared one and one the server changed are", async () => {
+    const stub = startStub({ onConnect: () => combatWorld() });
+    const client = await inWorld(stub);
+    await client.setTarget(CREATURE_GUID);
+    await client.attackStart(CREATURE_GUID);
+    await client.attackStart(OTHER);
+    await client.setTarget(CREATURE_GUID);
+    await client.attackStart(CREATURE_GUID);
+    await client.clearTarget();
+    await client.attackStart(CREATURE_GUID);
+    expect(sent(stub)).toEqual([
+      `set_target ${CREATURE_GUID}`, `attack_start ${CREATURE_GUID}`,
+      `set_target ${OTHER}`, `attack_start ${OTHER}`,
+      `set_target ${CREATURE_GUID}`, `attack_start ${CREATURE_GUID}`,
+      "clear_target", `set_target ${CREATURE_GUID}`, `attack_start ${CREATURE_GUID}`,
+    ]);
+    stub.push(JSON.stringify(selected("0", 61)));
+    await client.events.waitFor((e) => e.seq === 61, { timeout: 2000 });
+    await client.attackStart(CREATURE_GUID);
+    expect(sent(stub).slice(-2)).toEqual([`set_target ${CREATURE_GUID}`, `attack_start ${CREATURE_GUID}`]);
+    client.close();
+    await stub.stop();
+  });
+
+  test("an attack refused before it is sent selects nothing", async () => {
+    const stub = startStub({ onConnect: () => combatWorld() });
+    const client = await inWorld(stub);
+    expect(() => client.attackStart("nobody of that name")).toThrow();
+    expect(() => client.attackStart(undefined as unknown as string)).toThrow();
+    expect(stub.actions).toEqual([]);
+    client.close();
+    await stub.stop();
+  });
+});
+
 describe("client: killTarget", () => {
   test("targets, faces, swings, and settles when the target's health hits zero", async () => {
     const stub = startStub({ onConnect: () => combatWorld() });

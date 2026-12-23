@@ -5947,6 +5947,8 @@ export class WrathClient {
   private ownLootAt: number | undefined;
   /** The last `cancelCast` this client sent: an interrupt of that spell after it is the cancel's own. */
   private ownCancel: { readonly at: number; readonly spellId: number } | undefined;
+  /** The last selection this client sent, and the stream it was sent on (`isSelected`). */
+  private ownSelection: { readonly guid: string; readonly seq: number; readonly epoch: number } | undefined;
 
   /**
    * The last `move_to` this client sent: when, and its moveId once acked. With
@@ -6881,11 +6883,33 @@ export class WrathClient {
 
   /** `CMSG_SET_SELECTION`. What the client shows as the current target. */
   setTarget(target: GuidOrUnit): Promise<WithResolved<ActionResponse>> {
-    return this.byName(target, "setTarget(guid)", (guid) => this.action({ action: "set_target", guid }));
+    return this.byName(target, "setTarget(guid)", (guid) => this.select(guid));
+  }
+
+  /** `set_target`, remembered for `isSelected`. */
+  private async select(guid: string): Promise<ActionResponse> {
+    this.ownSelection = undefined;
+    const sent = { guid, seq: this.state.lastSeq, epoch: this.events.epoch };
+    const ack = await this.action({ action: "set_target", guid });
+    this.ownSelection = sent;
+    return ack;
+  }
+
+  /**
+   * Whether `guid` is the selection this client last sent, and the server has
+   * not said otherwise since. The cache alone does not say so: a selection
+   * just sent has not come back yet.
+   */
+  private isSelected(guid: string): boolean {
+    const own = this.ownSelection;
+    if (own === undefined || own.guid !== guid || own.epoch !== this.events.epoch) return false;
+    const seen = this.state.self.targetGuid;
+    return seen === undefined || seen.seq <= own.seq || seen.value === guid;
   }
 
   /** `CMSG_SET_SELECTION` with guid 0. */
   clearTarget(): Promise<ActionResponse> {
+    this.ownSelection = undefined;
     return this.action({ action: "clear_target" });
   }
 
@@ -6893,9 +6917,24 @@ export class WrathClient {
    * `CMSG_ATTACKSWING` — start melee auto-attack. The server swings while the
    * character is in range *and facing the victim*; see `killTarget` for why
    * that second condition needs help here.
+   *
+   * A client attacks what it has selected, so the target is selected first
+   * (`CMSG_SET_SELECTION`) when it is not already: the server aims a cast
+   * with no target by the selection.
    */
   attackStart(target: GuidOrUnit): Promise<WithResolved<ActionResponse>> {
-    return this.byName(target, "attackStart(guid)", (guid) => this.action({ action: "attack_start", guid }));
+    return this.byName(target, "attackStart(guid)", async (guid) => {
+      if (!this.isSelected(guid)) await this.select(guid);
+      return await this.swing(guid);
+    });
+  }
+
+  /**
+   * The swing alone, for `killTarget`: it selected its target when it began,
+   * and starting the swing again mid-fight takes no other selection away.
+   */
+  private swing(guid: string): Promise<ActionResponse> {
+    return this.action({ action: "attack_start", guid });
   }
 
   /** `CMSG_ATTACKSTOP`. */
@@ -6904,7 +6943,9 @@ export class WrathClient {
   }
 
   /**
-   * `CMSG_CAST_SPELL`. No target guid means self/auto-target. Acks the
+   * `CMSG_CAST_SPELL`. With no target guid the server takes the selected
+   * target if the spell can be cast on it, else the caster for most friendly
+   * spells (`Spell::InitExplicitTargets`). Acks the
    * dispatch only: the outcome is `SMSG_SPELL_GO`, or `SMSG_CAST_FAILED` /
    * `SMSG_SPELL_FAILURE` with `reason`. A failure is also tallied as a
    * harness hint (`castSpell <reason>`, naming the spell and the target), so
@@ -11774,7 +11815,7 @@ export class WrathClient {
             meleeOn = true;
             const at = aimAt();
             if (at) await this.faceQuietly(at);
-            await this.attackStart(id);
+            await this.swing(id);
           } else if (meleeOn && yards > meleeRange + 1) {
             meleeOn = false;
             await this.attackStop();
@@ -11805,7 +11846,7 @@ export class WrathClient {
               rearms++;
               rearmNotBefore = now + REARM_MIN_INTERVAL_MS;
               if (at) await this.faceQuietly(at);
-              await this.attackStart(id);
+              await this.swing(id);
             }
           }
           if (at && now >= refaceAt) {
@@ -11852,7 +11893,7 @@ export class WrathClient {
         if (opening && gap !== undefined && gap > meleeRange) await walkTo(opening);
         const facing = aimAt();
         if (facing) await this.faceQuietly(facing);
-        await this.attackStart(id);
+        await this.swing(id);
 
         let refaceAt = Date.now() + refaceMs;
         let reapproachAt = Date.now() + reapproachMs;
@@ -11873,7 +11914,7 @@ export class WrathClient {
               rearms++;
               rearmNotBefore = now + REARM_MIN_INTERVAL_MS;
               if (at) await this.faceQuietly(at);
-              await this.attackStart(id);
+              await this.swing(id);
             }
           }
           if (at && now >= refaceAt) {
@@ -11887,7 +11928,7 @@ export class WrathClient {
               await walkTo(at);
               const after = aimAt();
               if (after) await this.faceQuietly(after);
-              await this.attackStart(id);
+              await this.swing(id);
             }
           }
           await sleep(pollMs);
