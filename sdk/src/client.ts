@@ -13684,6 +13684,9 @@ export const CLIENT_PLUMBING: ReadonlySet<string> = new Set([
   "noteGoneNode",
   "openedWindow",
   "action",
+  "select",
+  "isSelected",
+  "swing",
   // Operator-only (module/PROTOCOL.md "Authentication"): a snippet's own
   // credential is refused on these, so the model is not shown them.
   "lease",
