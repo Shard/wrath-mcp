@@ -6469,7 +6469,7 @@ describe("client: useItem reads the server's first word on the item's cast", () 
     return client;
   };
 
-  test("not_ready is a cast_failed value whose hint names the unannounced cooldown, delivered to the harness too", async () => {
+  test("not_ready is a cast_failed value whose hint names where the time left is, delivered to the harness too", async () => {
     const stub = startStub({ onConnect: () => usable() });
     const client = await ready(stub);
     const pending = client.useItem("Gritstone Charm");
@@ -6479,7 +6479,7 @@ describe("client: useItem reads the server's first word on the item's cast", () 
     expect(used).toMatchObject({ ok: false, status: "cast_failed", spellId: USE_SPELL, result: 67, reason: "not_ready" });
     if (used.ok || used.status !== "cast_failed") throw new Error("unreachable");
     expect(used.hint).toContain("not_ready");
-    expect(used.hint).toContain("state.cooldowns() can be empty");
+    expect(used.hint).toContain("state.cooldowns() has the time left");
     expect(client.drainActionHints()[0]).toMatchObject({ action: "useItem", status: "cast_failed" });
     client.close();
     await stub.stop();

@@ -20,6 +20,33 @@ import { withCastReason } from "./spell-cast-result";
 
 // ------------------------------------------------------------------ pets
 
+/**
+ * What a client times a spell's cooldowns from: the raw columns of its own
+ * Spell.dbc row and its SpellCategory.dbc flags, each absent when zero
+ * (module/PROTOCOL.md, "Spellbook, cooldowns, talents"). `cooldowns.ts` reads
+ * them; no surface shows them.
+ */
+export const clientCooldownSchema = z.looseObject({
+  recoveryMs: z.number().optional(),
+  category: z.number().optional(),
+  categoryRecoveryMs: z.number().optional(),
+  categoryFlags: z.number().optional(),
+  startRecoveryMs: z.number().optional(),
+  startRecoveryCategory: z.number().optional(),
+  family: z.number().optional(),
+  familyFlags: z.array(z.number()).optional(),
+  dmgClass: z.number().optional(),
+  attributes: z.number().optional(),
+  attributesEx3: z.number().optional(),
+  attributesEx6: z.number().optional(),
+});
+export type ClientCooldown = z.infer<typeof clientCooldownSchema>;
+
+/** The fields only the timers read, for a reader of events that leaves them to `state.cooldowns()`. */
+export const COOLDOWN_FACT_FIELDS: ReadonlySet<string> = new Set(["clientCooldown", "castItemGuid", "triggered"]);
+/** The same on an item's use effect in its template. */
+export const ITEM_USE_FACT_FIELDS: ReadonlySet<string> = new Set(["clientCooldown", "cooldownMs", "category", "categoryCooldownMs"]);
+
 /** One button of the pet action bar as `SMSG_PET_SPELLS` carries it. */
 export const petActionBarButtonSchema = z.looseObject({
   slot: z.number(),
@@ -33,6 +60,7 @@ export const petActionBarButtonSchema = z.looseObject({
   autocast: z.boolean().optional(),
   rank: z.number().optional(),
   name: z.string().optional(),
+  clientCooldown: clientCooldownSchema.optional(),
 });
 export type PetActionBarButton = z.infer<typeof petActionBarButtonSchema>;
 
@@ -43,6 +71,7 @@ export const petSpellSchema = z.looseObject({
   autocast: z.boolean(),
   rank: z.number().optional(),
   name: z.string().optional(),
+  clientCooldown: clientCooldownSchema.optional(),
 });
 export type PetSpell = z.infer<typeof petSpellSchema>;
 
@@ -407,12 +436,20 @@ export const itemDamageSchema = z.looseObject({
 });
 export type ItemDamage = z.infer<typeof itemDamageSchema>;
 
-/** One of an item's spell slots; `trigger` 0 on use, 1 on equip, 2 chance on hit, 5 learn. Empty slots are not served. */
+/**
+ * One of an item's spell slots; `trigger` 0 on use, 1 on equip, 2 chance on
+ * hit, 5 learn. Empty slots are not served. A use effect carries the item's
+ * own cooldown for it, and the spell's `clientCooldown`.
+ */
 export const itemSpellSchema = z.looseObject({
   spellId: z.number(),
   trigger: z.number(),
   charges: z.number(),
   name: z.string().optional(),
+  cooldownMs: z.number().optional(),
+  category: z.number().optional(),
+  categoryCooldownMs: z.number().optional(),
+  clientCooldown: clientCooldownSchema.optional(),
 });
 export type ItemSpell = z.infer<typeof itemSpellSchema>;
 

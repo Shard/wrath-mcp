@@ -274,6 +274,8 @@ export { editBudget, editDistance, normaliseName, resolveName } from "./resolve"
 export type { Resolution, ResolvedRef, ResolveTier } from "./resolve";
 
 export {
+  COOLDOWN_FACT_FIELDS,
+  ITEM_USE_FACT_FIELDS,
   SPELL_RECIPE_FIELDS,
   guidKey,
   isDecodeError,

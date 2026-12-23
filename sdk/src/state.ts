@@ -38,6 +38,10 @@ import {
   isLootError,
   isMoveOpcode,
   type AuraData,
+  type CastFailedData,
+  type ItemCooldownData,
+  type ModifyCooldownData,
+  type SpellModifierData,
   type AuraUpdateData,
   type CreateBlock,
   type GameObjectQueryResponseData,
@@ -176,6 +180,7 @@ import {
   type TradeSide,
   type TradeState,
 } from "./state-social";
+import { CooldownTimers } from "./cooldowns";
 import { STREAM_GAP, type StreamEvent } from "./events";
 import { resolveName, type Resolution } from "./resolve";
 
@@ -259,6 +264,8 @@ const WEATHER_NAMES: Readonly<Record<number, string>> = {
 };
 
 /** `ItemClass` (AzerothCore `ItemTemplate.h`): the two classes `SMSG_SET_PROFICIENCY` names. */
+const ITEM_CLASS_CONSUMABLE = 0;
+const ITEM_SUBCLASS_POTION = 1;
 const ITEM_CLASS_WEAPON = 2;
 const ITEM_CLASS_ARMOR = 4;
 /** `UnitStandStateType` (AzerothCore `UnitDefines.h`) by value, and the ones a client reads as sitting. */
@@ -1574,6 +1581,11 @@ type RecipeFacts = Pick<
   "reagents" | "toolItems" | "toolCategories" | "spellFocus" | "creates" | "skillId" | "yellowAt" | "grayAt"
 >;
 
+/** Whether `a` is the higher rank of two rows; the id settles a tie. */
+function rankOver(a: BookRow, b: BookRow): boolean {
+  return (a.rank ?? 0) - (b.rank ?? 0) > 0 || ((a.rank ?? 0) === (b.rank ?? 0) && a.spellId > b.spellId);
+}
+
 /** A spellbook row as held: `spells()` joins its recipe to names and counts when read. */
 type BookRow = Omit<KnownSpell, "recipe"> & { readonly facts: RecipeFacts | undefined };
 
@@ -1616,18 +1628,21 @@ export function toolCategoryName(id: number): string {
 const SPELL_FOCUS_WORDS: Readonly<Record<number, string>> = { 1: "anvil", 3: "forge", 4: "cooking fire", 663: "alchemy lab", 883: "moonwell" };
 
 /**
- * A cooldown the server announced. `readyAt` is epoch ms, computed from the
- * event's timestamp plus the announced duration; `Infinity` for the server's
- * "infinite" marker. It is `undefined` after a bare `SMSG_COOLDOWN_EVENT`,
- * which tells a client to start a timer whose length it reads from its own
- * Spell.dbc — the SDK has no such table, so the spell is known to be on
- * cooldown but not for how long (it clears on `SMSG_CLEAR_COOLDOWN` or the
- * next announcement for that spell).
+ * A spell that cannot be cast yet, as the action bar shows it: worked out
+ * from the character's own casts the way a client does (`cooldowns.ts`), or
+ * announced by the server. `readyAt` is epoch ms; `Infinity` while the
+ * cooldown waits for something to end before it starts (a stealth, a fight
+ * after a potion). It is `undefined` for a cooldown whose length nothing
+ * served, which an older module leaves so.
  */
 export interface SpellCooldown {
   readonly spellId: number;
   readonly readyAt: number | undefined;
   readonly cooldownMs: number | undefined;
+  /** The item, when it is an item's use that is on cooldown. */
+  readonly itemId?: number;
+  /** Set when only the global cooldown holds the spell back. */
+  readonly gcd?: true;
   readonly seq: number;
   readonly ts: number;
 }
@@ -2737,8 +2752,19 @@ export class StateCache {
    */
   private readonly spellNamesSeen = new Map<number, string>();
 
-  /** spellId -> the last cooldown announcement for it. See `cooldowns()`. */
-  private readonly cooldownMap = new Map<number, SpellCooldown>();
+  /** The cooldown timers a client runs for itself. See `cooldowns()`. */
+  private readonly timers = new CooldownTimers({
+    classId: () => this.self.fields.get("class")?.value,
+    castSpeed: () => this.self.fields.get("castSpeed")?.value,
+    book: () => this.spellBook.keys(),
+    name: (spellId) => this.spellBook.get(spellId)?.name,
+    carried: () => new Set(this.carriedItems().flatMap((i) => (i.itemId === undefined ? [] : [i.itemId]))),
+    itemId: (guid) => this.nearby.get(guid)?.entry?.value,
+    isPotion: (itemId) => {
+      const info = this.items.get(itemId)?.value;
+      return info?.class === ITEM_CLASS_CONSUMABLE && info.subClass === ITEM_SUBCLASS_POTION;
+    },
+  });
 
   private talentState: TalentState | undefined;
 
@@ -3293,13 +3319,28 @@ export class StateCache {
 
   /**
    * The spellbook as the server served it: every spell id the character
-   * knows in its active spec, by id. It never asks for item names, for a
+   * knows in its active spec. The highest rank of each spell it can cast comes
+   * first, by id, then the passives and the rest the same way, then the lower
+   * ranks from the highest down: a client's spellbook opens on the highest
+   * ranks and leaves the lower ones to be asked for, and by id alone a level
+   * 80's first page is what it cast at level 10. It never asks for item names, for a
    * snapshot, the session record and a program's loop all read it whole. Empty until `SMSG_INITIAL_SPELLS` has
    * arrived (it is sent during login, before the world is entered).
    */
   spells(): KnownSpell[] {
     const have = this.carriedCounts();
-    return [...this.spellBook.values()].sort((a, b) => a.spellId - b.spellId).map((row) => this.knownSpell(row, have));
+    const top = new Map<string, BookRow>();
+    for (const row of this.spellBook.values()) {
+      const best = row.name === undefined ? undefined : top.get(row.name);
+      if (row.name !== undefined && (best === undefined || rankOver(row, best))) top.set(row.name, row);
+    }
+    const page = (row: BookRow): number =>
+      row.name !== undefined && row.rank !== top.get(row.name)?.rank ? 2 : this.timers.castable(row.spellId) ? 0 : 1;
+    return [...this.spellBook.values()]
+      .map((row) => ({ row, page: page(row) }))
+      .sort((a, b) => a.page - b.page || (a.page < 2 ? a.row.spellId - b.row.spellId : rankOver(a.row, b.row) ? -1 : 1))
+      .map(({ row }) => row)
+      .map((row) => this.knownSpell(row, have));
   }
 
   /**
@@ -3391,16 +3432,21 @@ export class StateCache {
   }
 
   /**
-   * Cooldowns still running at `now` (default: the wall clock): every spell
-   * whose `readyAt` is in the future, plus those a `SMSG_COOLDOWN_EVENT`
-   * started without a duration (`readyAt` undefined). Expired entries are
-   * dropped from the answer, not from the cache — the server never announces
-   * an expiry, so the clock is the only judge.
+   * Every spell and carried item's use that cannot go off at `now` (default:
+   * the wall clock): the running cooldowns by spell id, then the spells only
+   * the global cooldown holds back (`gcd`). A spell not listed is ready. The
+   * server never announces an expiry, so the clock is the only judge.
    */
   cooldowns(now: number = Date.now()): SpellCooldown[] {
-    return [...this.cooldownMap.values()]
-      .filter((c) => c.readyAt === undefined || c.readyAt > now)
-      .sort((a, b) => a.spellId - b.spellId);
+    const held = this.timers.globalRows(now);
+    const ids = new Set(held.map((c) => c.spellId));
+    return [...this.timers.running(now).filter((c) => !ids.has(c.spellId)), ...held.map((c) => ({ ...c, gcd: true as const }))];
+  }
+
+  /** Whose timers a cooldown packet's guid means: ours, the pet's, or nobody's we keep. */
+  private timersOf(guid: GuidKey): "own" | "pet" | undefined {
+    if (this.self.guid === undefined || guid === this.self.guid) return "own";
+    return guid === this.petBar?.guid ? "pet" : undefined;
   }
 
   /** The last `SMSG_TALENTS_INFO` for the player, or `undefined` before one arrived. */
@@ -3507,7 +3553,7 @@ export class StateCache {
    * `undefined` when there is no pet — none summoned, or the server removed
    * the bar (death, dismiss, abandon).
    */
-  pet(): PetState | undefined {
+  pet(now: number = Date.now()): PetState | undefined {
     const bar = this.petBar;
     if (bar === undefined) return undefined;
     const unit = this.nearby.get(bar.guid);
@@ -3556,7 +3602,7 @@ export class StateCache {
       commandState: bar.commandState ?? 0,
       actionBar: bar.actionBar ?? [],
       spells,
-      cooldowns: (bar.cooldowns ?? []).map((c) => ({ spellId: c.spellId, cooldownMs: c.cooldownMs, categoryCooldownMs: c.categoryCooldownMs })),
+      cooldowns: this.timers.petRunning(now),
       seq: bar.seq,
       ts: bar.ts,
     };
@@ -4150,7 +4196,7 @@ export class StateCache {
       trainerWindows: new Map(this.trainerWindows),
       lootWindow: this.lootWin,
       spells: this.spells(),
-      cooldowns: this.cooldowns(),
+      cooldowns: this.timers.running(Date.now()),
       talents: this.talentState,
       talentTree: this.talentTree(),
       skills: this.skills(),
@@ -4242,6 +4288,7 @@ export class StateCache {
         // every non-zero one, as the login's does.
         if (d.replay === true) {
           this.forgetAllNearby();
+          this.timers.forgetModifiers();
           this.replayPending = true;
         } else {
           this.evictOnMapChange(d.map);
@@ -4503,24 +4550,16 @@ export class StateCache {
         for (const row of d.spells) {
           this.spellBook.set(row.spellId, { spellId: row.spellId, rank: row.rank, name: row.name, facts: recipeFactsOf(row), seq: event.seq, ts: event.ts });
           if (row.name !== undefined) this.spellNamesSeen.set(row.spellId, row.name);
+          this.timers.learn(row.spellId, row.clientCooldown);
         }
-        for (const cd of d.cooldowns) {
-          const infinite = cd.categoryCooldownMs === 0x80000000;
-          const ms = cd.cooldownMs || cd.categoryCooldownMs;
-          this.cooldownMap.set(cd.spellId, {
-            spellId: cd.spellId,
-            cooldownMs: infinite ? undefined : ms,
-            readyAt: infinite ? Number.POSITIVE_INFINITY : event.ts + ms,
-            seq: event.seq,
-            ts: event.ts,
-          });
-        }
+        this.timers.restate(d, event);
         return;
       }
       case "SMSG_LEARNED_SPELL": {
         const d = event.data as LearnedSpellData;
         this.spellBook.set(d.spellId, { spellId: d.spellId, rank: d.rank, name: d.name, facts: recipeFactsOf(d), seq: event.seq, ts: event.ts });
         if (d.name !== undefined) this.spellNamesSeen.set(d.spellId, d.name);
+        this.timers.learn(d.spellId, d.clientCooldown);
         return;
       }
       case "SMSG_REMOVED_SPELL": {
@@ -4536,11 +4575,14 @@ export class StateCache {
           this.spellNamesSeen.set(d.spellId, d.name);
           this.spellNamesSeen.set(d.supersededSpellId, d.name);
         }
+        this.timers.learn(d.spellId, d.clientCooldown);
         return;
       }
       case "SMSG_SPELL_START": {
         const d = event.data as SpellStartData;
-        if (!this.isSelfGuid(d.casterGuid) || d.castTimeMs <= 0) return;
+        if (!this.isSelfGuid(d.casterGuid)) return;
+        this.timers.castStarted(d, event);
+        if (d.castTimeMs <= 0) return;
         const name = this.spellBook.get(d.spellId)?.name ?? this.spellNamesSeen.get(d.spellId);
         this.self.casting = { value: { spellId: d.spellId, name, endsAt: event.ts + d.castTimeMs }, seq: event.seq, ts: event.ts };
         return;
@@ -4548,7 +4590,10 @@ export class StateCache {
       case "SMSG_SPELL_GO":
       case "SMSG_SPELL_FAILURE": {
         const d = event.data as SpellGoData | SpellFailureData;
+        if (event.opcode === "SMSG_SPELL_GO" && d.casterGuid === this.petBar?.guid) this.timers.petWent(d as SpellGoData, event);
         if (!this.isSelfGuid(d.casterGuid)) return;
+        if (event.opcode === "SMSG_SPELL_GO") this.timers.castWent(d as SpellGoData, event);
+        else this.timers.castFailed(d as SpellFailureData);
         if (this.self.casting?.value.spellId === d.spellId) this.self.casting = undefined;
         if (event.opcode === "SMSG_SPELL_FAILURE" && this.self.channeling?.value.spellId === d.spellId) this.self.channeling = undefined;
         const after = (d as SpellGoData).runesAfter;
@@ -4758,30 +4803,39 @@ export class StateCache {
       }
       case "SMSG_SPELL_COOLDOWN": {
         const d = event.data as SpellCooldownData;
-        // Sent to this session for its own character (or its pet): a guid
-        // that is observably someone else is not our cooldown.
-        if (this.self.guid !== undefined && d.guid !== this.self.guid) return;
-        for (const cd of d.cooldowns) {
-          this.cooldownMap.set(cd.spellId, {
-            spellId: cd.spellId,
-            cooldownMs: cd.cooldownMs,
-            readyAt: event.ts + cd.cooldownMs,
-            seq: event.seq,
-            ts: event.ts,
-          });
-        }
+        const whose = this.timersOf(d.guid);
+        if (whose !== undefined) this.timers.announce(d, whose, event);
         return;
       }
       case "SMSG_COOLDOWN_EVENT": {
         const d = event.data as CooldownEventData;
-        if (this.self.guid !== undefined && d.guid !== this.self.guid) return;
-        this.cooldownMap.set(d.spellId, { spellId: d.spellId, cooldownMs: undefined, readyAt: undefined, seq: event.seq, ts: event.ts });
+        const whose = this.timersOf(d.guid);
+        if (whose !== undefined) this.timers.event(d, whose, event);
         return;
       }
       case "SMSG_CLEAR_COOLDOWN": {
         const d = event.data as CooldownEventData;
-        if (this.self.guid !== undefined && d.guid !== this.self.guid) return;
-        this.cooldownMap.delete(d.spellId);
+        const whose = this.timersOf(d.guid);
+        if (whose !== undefined) this.timers.clear(d.spellId, whose);
+        return;
+      }
+      case "SMSG_MODIFY_COOLDOWN": {
+        const d = event.data as ModifyCooldownData;
+        const whose = this.timersOf(d.guid);
+        if (whose !== undefined) this.timers.shift(d, whose);
+        return;
+      }
+      case "SMSG_ITEM_COOLDOWN": {
+        this.timers.equipped(event.data as ItemCooldownData, event);
+        return;
+      }
+      case "SMSG_SET_FLAT_SPELL_MODIFIER":
+      case "SMSG_SET_PCT_SPELL_MODIFIER": {
+        this.timers.modifier(event.opcode === "SMSG_SET_FLAT_SPELL_MODIFIER" ? "flat" : "pct", event.data as SpellModifierData);
+        return;
+      }
+      case "SMSG_CAST_FAILED": {
+        this.timers.castRefused((event.data as CastFailedData).spellId, event.ts);
         return;
       }
       case "SMSG_TALENTS_INFO": {
@@ -4837,7 +4891,10 @@ export class StateCache {
       }
       case "SMSG_PET_SPELLS": {
         const d = event.data as PetSpellsData;
-        this.petBar = d.removed || d.guid === "0" ? undefined : { ...d, seq: event.seq, ts: event.ts };
+        // The columns the timers read stay with them: a button is shown as it is.
+        const actionBar = d.actionBar?.map(({ clientCooldown: _, ...button }) => button);
+        this.petBar = d.removed || d.guid === "0" ? undefined : { ...d, ...(actionBar === undefined ? {} : { actionBar }), seq: event.seq, ts: event.ts };
+        this.timers.petBar([...(d.actionBar ?? []), ...(d.spells ?? [])], d.cooldowns ?? [], event);
         return;
       }
       case "SMSG_PET_NAME_QUERY_RESPONSE": {
@@ -5208,6 +5265,7 @@ export class StateCache {
       case "SMSG_ITEM_QUERY_SINGLE_RESPONSE": {
         const d = event.data as ItemQueryResponseData;
         if (!d.found || d.name === undefined) return;
+        this.timers.learnItem(d.itemId, d.spells);
         this.items.set(d.itemId, {
           value: {
             itemId: d.itemId,

@@ -65,6 +65,16 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Added
 
+- **What a client times cooldowns from**, on the wire: `clientCooldown`, the
+  raw Spell.dbc columns of a spellbook row, a pet's spells and an item's use
+  effect (with the item's own `cooldownMs`, `category` and
+  `categoryCooldownMs`); `castItemGuid` and `triggered` on `SMSG_SPELL_START`
+  and `SMSG_SPELL_GO`; `castSpeed` on self; and `SMSG_MODIFY_COOLDOWN`,
+  `SMSG_ITEM_COOLDOWN`, `SMSG_SET_FLAT_SPELL_MODIFIER` and
+  `SMSG_SET_PCT_SPELL_MODIFIER` (module/PROTOCOL.md, "Spellbook, cooldowns,
+  talents"). The modifiers come tens at a login: the SDK keeps them out of its
+  retained buffer and `recent_events` folds them, and a host with an event
+  window of its own wants to do the same.
 - **Arena skirmishes.** The raw allowlist takes `CMSG_BATTLEMASTER_JOIN_ARENA`,
   `CMSG_BATTLEFIELD_PORT`, `CMSG_LEAVE_BATTLEFIELD` and
   `CMSG_BATTLEFIELD_STATUS`, and the module serves the queue and match status,
@@ -579,6 +589,22 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Changed
 
+- **`state.cooldowns()` lists what the action bar shows as not ready.** It had
+  only the cooldowns the server announced, which are few: an ordinary spell's
+  is started by the client itself. It now runs them as a client does, from the
+  character's own casts: a spell's own cooldown and its category's, under
+  talents and glyphs, an item's use (`itemId`), and the global cooldown, whose
+  rows come last with `gcd: true`. A spell not listed is off cooldown. One that
+  waits for its effect or a fight to end reads `readyAt: Infinity`, where it
+  read `undefined` or was not there. Against an older module it reads as
+  before. `state.pet().cooldowns` runs the same way, in the same rows
+  (`readyAt` in, `categoryCooldownMs` out). A `not_ready` hint now has the time
+  left.
+- **`state.spells()` starts with the highest ranks.** It was in order of spell
+  id, which at level 80 is the ranks of level 10 first. The highest rank of
+  each spell that can be cast now comes first, then passives and the rest, then
+  the lower ranks. Every row is still there. A program that took the last match
+  of a name for the highest rank now gets the lowest.
 - **Bun 1.4.5, from 1.4.4**, for its security fixes. No snippet tried reads
   differently on it; `scripts/bun-diff.ts` prints what does between any two Bun
   binaries.
