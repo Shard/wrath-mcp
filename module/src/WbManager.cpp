@@ -2083,7 +2083,9 @@ namespace WrathBench
 
     static Transport* RunningLift(Map* map, uint64_t guid)
     {
-        Transport* t = guid ? map->GetTransport(ObjectGuid(guid)) : nullptr;
+        // A guid is its map's own: one kept from an arena says nothing on the
+        // map the character has just been sent to.
+        Transport* t = guid && map->IsBattleArena() ? map->GetTransport(ObjectGuid(guid)) : nullptr;
         return t && t->IsInWorld() && t->IsStaticTransport() && t->HasGameObjectFlag(GO_FLAG_TRANSPORT) ? t : nullptr;
     }
 
