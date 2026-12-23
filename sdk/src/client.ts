@@ -3656,8 +3656,7 @@ function useItemCastFailedHint(
   if (result === SPELL_FAILED_NOT_READY) {
     return (
       `${label} was not used: the server answered not_ready, so a cooldown is still running: the item's own, ` +
-      `or the global cooldown right after another cast. The server announces no cooldown for an item use, so ` +
-      `state.cooldowns() can be empty while it runs`
+      `or the global cooldown right after another cast (state.cooldowns() has the time left)`
     );
   }
   return `${label} was not used: the server refused its spell ${spellId} before the cast began (${reason ?? `code ${result}`})`;
@@ -4069,12 +4068,11 @@ function fmtSpan(ms: number): string {
 
 /**
  * What a `not_ready` can say past its meaning, from what this client has
- * seen: the time left on a cooldown the server announced (`state.cooldowns()`),
- * else when the spell last went off and, inside the global cooldown's reach,
- * which other cast of ours just did. A cooldown's length is Spell.dbc
- * knowledge nothing serves, and the server announces few (module/PROTOCOL.md),
- * so mostly it is the second: the caller's own casts, timed. Undefined when
- * neither was seen.
+ * seen: the time left on the spell's cooldown or the global one
+ * (`state.cooldowns()`), else when the spell last went off and, inside the
+ * global cooldown's reach, which other cast of ours just did. The second is
+ * for a cooldown with no time to give: one that starts when its effect ends,
+ * or that an older module served no facts for. Undefined when neither was seen.
  */
 function notReadyDetail(
   state: StateCache,
@@ -4083,9 +4081,9 @@ function notReadyDetail(
   lastGo: number | undefined,
   lastAny: { readonly spellId: number; readonly ts: number } | undefined,
 ): string | undefined {
-  const announced = state.cooldowns(now).find((c) => c.spellId === spellId);
-  if (announced?.readyAt !== undefined && Number.isFinite(announced.readyAt)) {
-    return `its cooldown has ${fmtSpan(announced.readyAt - now)} left (state.cooldowns())`;
+  const running = state.cooldowns(now).find((c) => c.spellId === spellId);
+  if (running?.readyAt !== undefined && Number.isFinite(running.readyAt)) {
+    return `${running.gcd === true ? "the global" : "its"} cooldown has ${fmtSpan(running.readyAt - now)} left (state.cooldowns())`;
   }
   const seen: string[] = [];
   if (lastGo !== undefined && lastGo <= now) seen.push(`it last went off ${fmtSpan(now - lastGo)} ago`);

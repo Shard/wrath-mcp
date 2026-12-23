@@ -128,7 +128,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
-import { API_MD_PATH as SDK_API_MD_PATH, EventAbortedError, isGroupOrWhisperChat, mergeHintText, SPELL_RECIPE_FIELDS, WrathClient, type StreamEvent } from "@wrathbench/sdk";
+import { API_MD_PATH as SDK_API_MD_PATH, COOLDOWN_FACT_FIELDS, EventAbortedError, isGroupOrWhisperChat, ITEM_USE_FACT_FIELDS, mergeHintText, SPELL_RECIPE_FIELDS, WrathClient, type StreamEvent } from "@wrathbench/sdk";
 import { callSiteLabel, SNIPPET_URL } from "./call-site";
 import { keepsAnswer, reparseFrame } from "./client-cache";
 import { toJsonSafe } from "../jsonsafe";
@@ -2101,6 +2101,36 @@ function installSeat(seat: Seat): void {
   forwardClientCache(seat);
 }
 
+/** The events whose rows carry what a client times cooldowns from, and the lists those rows are in. */
+const TIMED_EVENTS: ReadonlyMap<string, readonly string[]> = new Map([
+  ["SMSG_INITIAL_SPELLS", ["spells"]],
+  ["SMSG_LEARNED_SPELL", []],
+  ["SMSG_SUPERCEDED_SPELL", []],
+  ["SMSG_PET_SPELLS", ["spells", "actionBar"]],
+  ["SMSG_SPELL_COOLDOWN", ["cooldowns"]],
+  ["SMSG_ITEM_QUERY_SINGLE_RESPONSE", ["spells"]],
+  ["SMSG_SPELL_START", []],
+  ["SMSG_SPELL_GO", []],
+]);
+
+function without(data: unknown, fields: ReadonlySet<string>): unknown {
+  if (typeof data !== "object" || data === null) return data;
+  return Object.fromEntries(Object.entries(data).filter(([k]) => !fields.has(k)));
+}
+
+/** An event without the columns `state.cooldowns()` is worked out from: a reader wants the answer, not the working. */
+function withoutTimerFacts(opcode: string, data: unknown): unknown {
+  const lists = TIMED_EVENTS.get(opcode);
+  if (lists === undefined || typeof data !== "object" || data === null) return data;
+  const fields = opcode === "SMSG_ITEM_QUERY_SINGLE_RESPONSE" ? ITEM_USE_FACT_FIELDS : COOLDOWN_FACT_FIELDS;
+  const out = without(data, COOLDOWN_FACT_FIELDS) as Record<string, unknown>;
+  for (const key of lists) {
+    const rows = out[key];
+    if (Array.isArray(rows)) out[key] = rows.map((r) => without(r, fields));
+  }
+  return out;
+}
+
 /** The events that put one spell in the book. */
 const BOOK_CHANGES: ReadonlySet<string> = new Set(["SMSG_LEARNED_SPELL", "SMSG_SUPERCEDED_SPELL"]);
 
@@ -2110,8 +2140,7 @@ const BOOK_CHANGES: ReadonlySet<string> = new Set(["SMSG_LEARNED_SPELL", "SMSG_S
  * profession brings seven such lines at once.
  */
 function withoutRecipe(data: unknown): unknown {
-  if (typeof data !== "object" || data === null) return data;
-  return Object.fromEntries(Object.entries(data).filter(([k]) => !SPELL_RECIPE_FIELDS.has(k)));
+  return without(data, SPELL_RECIPE_FIELDS);
 }
 
 /**
@@ -2119,11 +2148,12 @@ function withoutRecipe(data: unknown): unknown {
  * plus what each extension resolved for it as it arrived.
  */
 function eventSummary(seat: Seat, e: StreamEvent): EventSummary {
+  const data = withoutTimerFacts(e.opcode, e.data);
   const summary: EventSummary = {
     seq: e.seq,
     ts: e.ts,
     opcode: e.opcode,
-    data: toJsonSafe(BOOK_CHANGES.has(e.opcode) ? withoutRecipe(e.data) : e.data, 5),
+    data: toJsonSafe(BOOK_CHANGES.has(e.opcode) ? withoutRecipe(data) : data, 5),
     schemaError:
       "schemaError" in e && e.schemaError !== undefined ? String(e.schemaError) : undefined,
   };

@@ -21,6 +21,7 @@ import { guidSchema, parseGuid } from "./guid";
 import { withCastReason } from "./spell-cast-result";
 import {
   buyBankSlotResultDataSchema,
+  clientCooldownSchema,
   groupInviteDataSchema,
   groupListDataSchema,
   groupNameDataSchema,
@@ -1262,11 +1263,18 @@ export const attackerStateUpdateDataSchema = z.looseObject({
 });
 export type AttackerStateUpdateData = z.infer<typeof attackerStateUpdateDataSchema>;
 
+/** The item a cast was used from, and whether another spell set it off; each absent when it is not so. */
+const castOriginFields = {
+  castItemGuid: guidSchema.optional(),
+  triggered: z.boolean().optional(),
+};
+
 export const spellStartDataSchema = z.looseObject({
   casterGuid: guidSchema,
   spellId: z.number(),
   castTimeMs: z.number(),
   targetGuid: guidSchema.optional(),
+  ...castOriginFields,
 });
 export type SpellStartData = z.infer<typeof spellStartDataSchema>;
 
@@ -1284,6 +1292,7 @@ export const spellGoDataSchema = z.looseObject({
   runesBefore: z.number().optional(),
   runesAfter: z.number().optional(),
   runesSpent: z.array(z.looseObject({ index: z.number(), passed: z.number() })).optional(),
+  ...castOriginFields,
 });
 export type SpellGoData = z.infer<typeof spellGoDataSchema>;
 
@@ -2065,6 +2074,7 @@ export const knownSpellSchema = z.looseObject({
   name: z.string().optional(),
   ...spellStanceFields,
   ...spellRecipeFields,
+  clientCooldown: clientCooldownSchema.optional(),
 });
 export type KnownSpellData = z.infer<typeof knownSpellSchema>;
 
@@ -2101,14 +2111,15 @@ export const supersededSpellDataSchema = z.looseObject({
   name: z.string().optional(),
   ...spellStanceFields,
   ...spellRecipeFields,
+  clientCooldown: clientCooldownSchema.optional(),
 });
 export type SupersededSpellData = z.infer<typeof supersededSpellDataSchema>;
 
-/** `SMSG_SPELL_COOLDOWN`: cooldowns that just started; `flags & 1` means the GCD was included. */
+/** `SMSG_SPELL_COOLDOWN`: cooldowns that just started; `flags & 1` means the GCD was included, and a 0 ms row is the GCD alone. */
 export const spellCooldownDataSchema = z.looseObject({
   guid: guidSchema,
   flags: z.number(),
-  cooldowns: z.array(z.looseObject({ spellId: z.number(), cooldownMs: z.number() })),
+  cooldowns: z.array(z.looseObject({ spellId: z.number(), cooldownMs: z.number(), clientCooldown: clientCooldownSchema.optional() })),
 });
 export type SpellCooldownData = z.infer<typeof spellCooldownDataSchema>;
 
@@ -2118,6 +2129,22 @@ export const cooldownEventDataSchema = z.looseObject({
   guid: guidSchema,
 });
 export type CooldownEventData = z.infer<typeof cooldownEventDataSchema>;
+
+/** `SMSG_MODIFY_COOLDOWN`: a running cooldown's end moves by `deltaMs`. */
+export const modifyCooldownDataSchema = z.looseObject({ spellId: z.number(), guid: guidSchema, deltaMs: z.number() });
+export type ModifyCooldownData = z.infer<typeof modifyCooldownDataSchema>;
+
+/** `SMSG_ITEM_COOLDOWN`: an item with a use effect was just put on; its use waits 30 s. */
+export const itemCooldownDataSchema = z.looseObject({ itemGuid: guidSchema, spellId: z.number() });
+export type ItemCooldownData = z.infer<typeof itemCooldownDataSchema>;
+
+/**
+ * `SMSG_SET_FLAT_SPELL_MODIFIER` / `SMSG_SET_PCT_SPELL_MODIFIER`: the total the
+ * character's talents, glyphs and auras add to one property (`op`: 11 the
+ * cooldown, 21 the global cooldown) of its spells with family bit `bit`.
+ */
+export const spellModifierDataSchema = z.looseObject({ bit: z.number(), op: z.number(), total: z.number() });
+export type SpellModifierData = z.infer<typeof spellModifierDataSchema>;
 
 export const talentRowSchema = z.looseObject({
   talentId: z.number(),
@@ -2657,6 +2684,10 @@ export const eventDataSchemas = {
   SMSG_SPELL_COOLDOWN: spellCooldownDataSchema,
   SMSG_COOLDOWN_EVENT: cooldownEventDataSchema,
   SMSG_CLEAR_COOLDOWN: cooldownEventDataSchema,
+  SMSG_MODIFY_COOLDOWN: modifyCooldownDataSchema,
+  SMSG_ITEM_COOLDOWN: itemCooldownDataSchema,
+  SMSG_SET_FLAT_SPELL_MODIFIER: spellModifierDataSchema,
+  SMSG_SET_PCT_SPELL_MODIFIER: spellModifierDataSchema,
   SMSG_TALENTS_INFO: talentsInfoDataSchema,
   MSG_TALENT_WIPE_CONFIRM: talentWipeConfirmDataSchema,
   WB_TALENT_TREE: talentTreeDataSchema,
