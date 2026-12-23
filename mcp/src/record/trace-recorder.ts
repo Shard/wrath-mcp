@@ -194,6 +194,10 @@ export function unitAt(obj: { position?: Observed<{ x: number; y: number }> | un
   return [Math.round(pos.value.x), Math.round(pos.value.y)];
 }
 
+function sameSpot(a: WorldPosition, b: WorldPosition | undefined): boolean {
+  return b !== undefined && a.map === b.map && a.x === b.x && a.y === b.y && a.z === b.z && a.o === b.o;
+}
+
 function sameCast(a: TraceState["cast"], b: TraceState["cast"]): boolean {
   if (a === null || b === null) return a === b;
   return a.spellId === b.spellId && a.endsAt === b.endsAt;
@@ -217,6 +221,8 @@ export class TraceRecorder {
   private lastPos: WorldPosition | undefined;
   private lastPosTs = -Infinity;
   private lastPosSeq = -1;
+  /** The position at that look: one packet's position moves while a spline carries the character. */
+  private lastSeen: WorldPosition | undefined;
   /** A sample that arrived inside `TRACE_POS_MIN_GAP_MS` of the last, kept for the next poll unless superseded. */
   private heldPos: Observed<WorldPosition> | undefined;
   /** The next position is a jump: something put the character there. */
@@ -674,9 +680,15 @@ export class TraceRecorder {
   private pollPosition(): void {
     const p = this.state.self.position;
     let candidate: Observed<WorldPosition> | undefined;
-    if (p !== undefined && p.seq !== this.lastPosSeq) {
+    if (p !== undefined && (p.seq !== this.lastPosSeq || !sameSpot(p.value, this.lastSeen))) {
+      // Carried by a server spline (a fear, a charge) the position moves by
+      // the clock under the one packet that launched it, so the sample is
+      // now's, and no later than the spline's end.
+      const s = this.spline;
+      const carried = p.seq === this.lastPosSeq || p.ts === s?.ts;
+      candidate = carried ? { ...p, ts: Math.max(p.ts, s === undefined ? this.now() : Math.min(this.now(), s.ts + s.durationMs)) } : p;
       this.lastPosSeq = p.seq;
-      candidate = p;
+      this.lastSeen = p.value;
     } else if (this.heldPos !== undefined) {
       // Nothing newer: the sample held back last poll is at least a poll apart now.
       this.emitPos(this.heldPos);

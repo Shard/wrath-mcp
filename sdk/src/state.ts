@@ -2830,21 +2830,43 @@ export class StateCache {
   private replayPending = false;
 
   /**
-   * The last spline the server launched for our own character
-   * (`SMSG_MONSTER_MOVE` for our guid), kept until it is landed on or
-   * superseded. A client flies itself along it locally; the module serves its
-   * start, its last point and its duration (PROTOCOL.md), so the last point is
-   * where a landing puts `position`. Cleared by anything that takes the
-   * character off it — a stop, a teleport, a map change, a login, a move of
-   * its own (`WB_MOVE_*`) — and by an accepted taxi reply, so a landing only
-   * ever reads the flight's own spline (players get other server splines
-   * too: a charge, a fear). Mid-flight nothing here moves `position`: the
-   * module serves no points between start and end, so a point in between
-   * would be invented.
+   * Own position as last observed: what `self.position` reads unless a
+   * spline is followed (`selfPositionAt`).
+   */
+  private ownPosition: Observed<WorldPosition> | undefined;
+
+  /**
+   * The spline the server launched for our own character (`SMSG_MONSTER_MOVE`
+   * for our guid: a fear, a Polymorph's wander, a charge, a taxi flight),
+   * kept until it is over or superseded. A client draws itself along it; the
+   * module serves its start, its last point and its duration (PROTOCOL.md).
+   *
+   * With a `start` it is followed: `self.position` is the point along it by
+   * the clock, on the straight line `pointOf` reads for any other unit, and
+   * its last point once it is over. A taxi flight's has none: the path winds
+   * for minutes, so a straight line would be invented, and position stays the
+   * take-off point (`inFlight`) until the landing puts it at the last point.
+   *
+   * Ended by a stop, a teleport, a map change, a transport, a move of the
+   * character's own once it is over, and an accepted taxi reply (so a landing
+   * only ever reads the flight's own).
    */
   private selfSpline:
-    | { readonly destination: Point3; readonly durationMs: number | undefined; readonly seq: number; readonly ts: number }
+    | {
+        readonly start: Point3 | undefined;
+        readonly destination: Point3;
+        readonly durationMs: number | undefined;
+        readonly seq: number;
+        readonly ts: number;
+      }
     | undefined;
+
+  /**
+   * An accepted taxi reply said a flight is next: the core launches its spline
+   * right behind it, a tick before `taxiFlight` turns true, so the next own
+   * spline is the flight's and is not followed.
+   */
+  private flightNext = false;
 
   constructor(options: StateCacheOptions = {}) {
     this.chatTail = options.chatTail ?? 200;
@@ -2853,6 +2875,7 @@ export class StateCache {
     if (this.seed.guid !== undefined) this.self.guid = this.seed.guid;
     if (this.seed.name !== undefined) this.self.name = this.seed.name;
     guardSelfMisreads(this.self);
+    this.followOwnSpline();
   }
 
   /** Rebuild a cache by replaying events from seq 0. */
@@ -4241,6 +4264,9 @@ export class StateCache {
     // would write undefined into the cache and call it an observation.
     if ("schemaError" in event && event.schemaError !== undefined) return;
 
+    // A followed spline that is over is where the character stands.
+    if (this.selfSpline?.start !== undefined && !this.onOwnSpline(event.ts)) this.endSelfSpline(event.ts);
+
     switch (event.opcode) {
       case "SMSG_CHAR_ENUM": {
         const d = event.data as { characters: CharacterSummary[] };
@@ -4293,14 +4319,12 @@ export class StateCache {
         } else {
           this.evictOnMapChange(d.map);
         }
+        // A reattach is the stream's, not the character's: a flight in
+        // progress still lands where its spline ends, and a spline still
+        // running goes on from here. Another map ends it.
+        if (this.selfMap !== d.map && this.selfSpline?.start !== undefined) this.endSelfSpline(event.ts);
         this.selfMap = d.map;
-        this.self.position = {
-          value: { map: d.map, x: d.x, y: d.y, z: d.z, o: d.o },
-          seq: event.seq,
-          ts: event.ts,
-        };
-        // No `endSelfSpline()`: a reattach is the stream's, not the
-        // character's — a flight in progress still lands where its spline ends.
+        this.applySelfPosition(d, event.seq, event.ts);
         this.self.level = { value: d.level, seq: event.seq, ts: event.ts };
         if (d.zoneId !== undefined && d.areaId !== undefined) {
           this.self.zone = { value: { id: d.zoneId, name: d.zoneName ?? "" }, seq: event.seq, ts: event.ts };
@@ -4402,15 +4426,11 @@ export class StateCache {
         // The old map's portals are not in view on the new one; its own report follows.
         if (this.selfMap !== d.map) this.self.portals = undefined;
         this.selfMap = d.map;
-        this.self.position = {
-          value: { map: d.map, x: d.x, y: d.y, z: d.z, o: d.o },
-          seq: event.seq,
-          ts: event.ts,
-        };
-        this.self.transfer = undefined;
         // A flight that crosses a map is flown as one spline per map: the
         // server launches the next one after the transfer.
-        this.endSelfSpline();
+        this.endSelfSpline(event.ts);
+        this.applySelfPosition(d, event.seq, event.ts);
+        this.self.transfer = undefined;
         // The character is its own mover again once it is in the map
         // (`Player::SendInitialPacketsAfterAddToMap`), and no seat survives
         // a map change; the next control update says the rest.
@@ -4881,7 +4901,10 @@ export class StateCache {
         // The flight's spline follows this reply (`Player::ActivateTaxiPathTo`
         // answers, then launches it), so any older self spline is not this
         // flight's.
-        if (d.ok) this.selfSpline = undefined;
+        if (d.ok) {
+          this.endSelfSpline(event.ts);
+          this.flightNext = true;
+        }
         return;
       }
       case "WB_TALENT_TREE": {
@@ -5363,6 +5386,8 @@ export class StateCache {
         // position or spline is folded from it. Another unit's says nothing
         // a world position could carry either.
         const d = event.data as MonsterMoveTransportData;
+        // The server runs one spline for a unit, so ours in the world is over.
+        if (this.isSelfGuid(d.guid) && this.selfSpline?.start !== undefined) this.endSelfSpline(event.ts);
         if (this.isSelfGuid(d.guid) && d.seat >= 0) {
           this.self.vehicle = { value: { guid: d.transportGuid, seat: d.seat }, seq: event.seq, ts: event.ts };
         }
@@ -5371,9 +5396,9 @@ export class StateCache {
       case "SMSG_MONSTER_MOVE": {
         const d = event.data as MonsterMoveData;
         if (this.isSelfGuid(d.guid)) {
-          // Our own character on a server spline: a taxi flight
-          // (`MoveSplineInit::Launch` sends it to the flier too), or the
-          // exit spline off a vehicle seat. Never a nearby object.
+          // Our own character on a server spline (`MoveSplineInit::Launch`
+          // sends it to the character too): a fear or a confuse, a charge, a
+          // taxi flight, the exit off a vehicle seat. Never a nearby object.
           if (d.transportExit === true) this.self.vehicle = undefined;
           this.applySelfSpline(d, event.seq, event.ts);
           return;
@@ -5453,9 +5478,15 @@ export class StateCache {
           }
           if (this.self.vehicle?.value.guid !== d.mover) return;
         }
-        // The character moving under its own control is off any server
-        // spline, so a later landing has nothing to put it at.
-        this.endSelfSpline();
+        // While a server spline runs the server drops this client's movement
+        // packets (`VerifyMovementInfo`), so a walk's progress is only where
+        // the walker would be; its verdict, or a refusal's, is the server's
+        // point along the spline, which goes on from there
+        // (`applySelfPosition`). Otherwise the character is off any spline, so
+        // a later landing has nothing to put it at.
+        const carried = this.onOwnSpline(event.ts);
+        if (carried && event.opcode === "WB_MOVE_PROGRESS") return;
+        if (!carried || event.opcode !== "WB_MOVE_RESULT") this.endSelfSpline(event.ts);
         // Our own swim flag as this client's packets carry it: a verdict's
         // `swimming` on the character's own move, or a landing in deep water
         // (`MSG_MOVE_START_SWIM`) or on ground (`MSG_MOVE_FALL_LAND`).
@@ -5620,7 +5651,7 @@ export class StateCache {
             // is never echoed, but if the server ever relays any other
             // MSG_MOVE_* under our guid it is still our position. A port
             // takes the character off any spline it was on.
-            this.endSelfSpline();
+            this.endSelfSpline(event.ts);
             this.applySelfPosition(d.pos, event.seq, event.ts);
             // The flags the server holds for us at the arrival: our movement
             // flags from here, the swim flag among them.
@@ -6040,9 +6071,11 @@ export class StateCache {
   /**
    * Pair an observed x/y/z/o with the last observed map. Refused — and recorded
    * — when no map has ever been observed, because `WorldPosition.map` would
-   * otherwise have to be invented.
+   * otherwise have to be invented. On a followed spline that is still running
+   * it is the server's point along it, and the rest is followed from there;
+   * whatever takes the character off the spline ends it first.
    */
-  private applySelfPosition(pos: PositionData, seq: number, ts: number): void {
+  private applySelfPosition(pos: UnitPosition, seq: number, ts: number): void {
     if (this.selfMap === undefined) {
       this.anomalyBuf.push({
         seq,
@@ -6052,11 +6085,67 @@ export class StateCache {
       });
       return;
     }
-    this.self.position = {
+    this.ownPosition = {
       value: { map: this.selfMap, x: pos.x, y: pos.y, z: pos.z, o: pos.o },
       seq,
       ts,
     };
+    const s = this.selfSpline;
+    if (s !== undefined && this.onOwnSpline(ts)) {
+      this.selfSpline = { ...s, start: { x: pos.x, y: pos.y, z: pos.z }, durationMs: s.ts + (s.durationMs ?? 0) - ts, seq, ts };
+    }
+  }
+
+  /** Whether a followed spline still carries the character at `at`. */
+  private onOwnSpline(at: number): boolean {
+    const s = this.selfSpline;
+    return s?.start !== undefined && this.self.taxiFlight?.value !== true && at < s.ts + (s.durationMs ?? 0);
+  }
+
+  /**
+   * Own position at `at`: along a followed spline (`selfSpline`), else as last
+   * observed. The character faces the way it is carried, as a client draws it
+   * and the server turns it (`Unit::UpdateSplinePosition`); a spline that goes
+   * nowhere turns nobody. Carries the spline packet's own `seq`/`ts`, as
+   * `pointOf` does.
+   */
+  private selfPositionAt(at: number): Observed<WorldPosition> | undefined {
+    const s = this.selfSpline;
+    const last = this.ownPosition;
+    if (s?.start === undefined || last === undefined || this.self.taxiFlight?.value === true) return last;
+    const point = splinePoint({ position: s.start, destination: s.destination, durationMs: s.durationMs, stopped: false }, at - s.ts);
+    const dx = s.destination.x - s.start.x;
+    const dy = s.destination.y - s.start.y;
+    const heading = Math.atan2(dy, dx);
+    const o = Math.hypot(dx, dy) < 0.01 ? last.value.o : heading < 0 ? heading + 2 * Math.PI : heading;
+    return { value: { map: last.value.map, x: point.x, y: point.y, z: point.z, o }, seq: s.seq, ts: s.ts };
+  }
+
+  /**
+   * Make `self.position` the reading of `selfPositionAt` now. It copies,
+   * enumerates and serialises as the plain field it was; the inspect hook
+   * keeps it printing as one, where a getter would print as `[Getter/Setter]`.
+   */
+  private followOwnSpline(): void {
+    const self = this.self;
+    Object.defineProperty(self, "position", {
+      enumerable: true,
+      configurable: true,
+      get: () => this.selfPositionAt(Date.now()),
+      set: (value: Observed<WorldPosition> | undefined) => {
+        this.selfSpline = undefined;
+        this.ownPosition = value;
+      },
+    });
+    Object.defineProperty(self, Symbol.for("nodejs.util.inspect.custom"), {
+      enumerable: false,
+      configurable: true,
+      value: () => {
+        const { [Symbol.for("nodejs.util.inspect.custom")]: _, ...fields } = Object.getOwnPropertyDescriptors(self) as PropertyDescriptorMap;
+        fields["position"] = { value: self.position, enumerable: true, configurable: true, writable: true };
+        return Object.defineProperties({}, fields);
+      },
+    });
   }
 
   /**
@@ -6079,16 +6168,17 @@ export class StateCache {
 
   /**
    * A point the server put the character at with no facing (a spline's stop
-   * or its end). The spline carries no orientation, so the last observed one
+   * or its end). The packet carries no orientation, so the one it had
    * stands. A map always arrives with a position, so whenever
    * `applySelfPosition` would accept this there is a last orientation to keep.
    */
   private applySelfPoint(p: Point3, seq: number, ts: number): void {
-    this.applySelfPosition({ x: p.x, y: p.y, z: p.z, o: this.self.position?.value.o ?? 0 }, seq, ts);
+    this.applySelfPosition({ x: p.x, y: p.y, z: p.z, o: this.ownPosition?.value.o ?? 0 }, seq, ts);
   }
 
   /**
-   * Our own `SMSG_MONSTER_MOVE`. A launch is kept for the landing, and is the
+   * Our own `SMSG_MONSTER_MOVE`. A launch is followed from its start unless a
+   * flight is in progress or was just accepted; that one is kept for the landing, and is the
    * flight's ETA once `taxiFlight` is (or turns) true — the spline is sent
    * before the flag's values update, which goes out on the next server tick.
    * A stop is the server's word on where the spline left the character
@@ -6097,13 +6187,18 @@ export class StateCache {
    */
   private applySelfSpline(d: MonsterMoveData, seq: number, ts: number): void {
     if (d.stopped === true || d.destination === undefined) {
-      this.endSelfSpline();
+      this.endSelfSpline(ts);
       if (d.stopped === true) this.applySelfPoint(d.pos, seq, ts);
       return;
     }
     const { x, y, z } = d.destination;
-    this.selfSpline = { destination: { x, y, z }, durationMs: d.durationMs, seq, ts };
-    if (this.self.taxiFlight?.value === true) this.publishTaxiEta();
+    const flying = this.self.taxiFlight?.value === true;
+    // One spline launched over another starts where that one had got to.
+    if (this.selfSpline?.start !== undefined) this.endSelfSpline(ts);
+    const start = flying || this.flightNext ? undefined : { x: d.pos.x, y: d.pos.y, z: d.pos.z };
+    this.selfSpline = { start, destination: { x, y, z }, durationMs: d.durationMs, seq, ts };
+    this.flightNext = false;
+    if (flying) this.publishTaxiEta();
   }
 
   /** `self.taxiEta` from the kept spline, stamped with the packet that carried the duration. */
@@ -6127,8 +6222,13 @@ export class StateCache {
     this.self.fields.set("moveFlags", { value, seq, ts });
   }
 
-  /** The character is off its server spline: nothing left to land on, no ETA. */
-  private endSelfSpline(): void {
+  /**
+   * The character is off its server spline at `at`: a followed one leaves it
+   * where it had got to, and there is nothing left to land on and no ETA.
+   */
+  private endSelfSpline(at: number): void {
+    this.ownPosition = this.selfPositionAt(at);
+    this.flightNext = false;
     this.selfSpline = undefined;
     this.self.taxiEta = undefined;
   }
@@ -6273,23 +6373,25 @@ export class StateCache {
         if (flying && !wasFlying) {
           // Take-off: the flight's spline arrived just ahead of this flag.
           this.publishTaxiEta();
+          this.flightNext = false;
+          if (this.selfSpline !== undefined) this.selfSpline = { ...this.selfSpline, start: undefined };
           // Nothing moves position until the landing, so it says it is the
           // take-off point rather than reading as where the character is.
-          const at = this.self.position;
-          if (at !== undefined) this.self.position = { ...at, value: { ...at.value, inFlight: true } };
+          const at = this.ownPosition;
+          if (at !== undefined) this.ownPosition = { ...at, value: { ...at.value, inFlight: true } };
         } else if (!flying && wasFlying) {
           // Landing: the client has flown itself to the end of the spline,
           // which is where the server set the character down. No spline
           // kept (a port, a stop already applied, a move of its own since)
           // leaves position as it was rather than guessing.
           const spline = this.selfSpline;
-          this.endSelfSpline();
+          this.endSelfSpline(ts);
           if (spline !== undefined) this.applySelfPoint(spline.destination, seq, ts);
           else {
-            const at = this.self.position;
+            const at = this.ownPosition;
             if (at?.value.inFlight === true) {
               const { inFlight: _, ...rest } = at.value;
-              this.self.position = { ...at, value: rest };
+              this.ownPosition = { ...at, value: rest };
             }
           }
         }

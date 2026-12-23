@@ -1610,8 +1610,10 @@ never sent to the character it is about),
 `MSG_MOVE_TELEPORT_ACK`; any other movement opcode in
 the observed set is emitted with the bare fallback name `MSG_MOVE`. The bench
 character's own synthesized movement is not echoed by the server; own position
-comes from `WB_MOVE_PROGRESS` / `WB_MOVE_RESULT` below and from the self
-`SMSG_UPDATE_OBJECT` create block.
+comes from `WB_MOVE_PROGRESS` / `WB_MOVE_RESULT` below, from the self
+`SMSG_UPDATE_OBJECT` create block, and, while the server moves the character
+itself (a fear, a Polymorph, a charge), from the `SMSG_MONSTER_MOVE` under its
+own guid.
 
 `MSG_MOVE_TELEPORT_ACK` (0x0C7) is the one entry about *self*: the server's
 side of a same-map teleport (`Player::SendTeleportAckPacket` — Hearthstone,

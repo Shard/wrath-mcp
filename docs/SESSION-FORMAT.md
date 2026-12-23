@@ -155,7 +155,7 @@ Row kinds: `key`, `pos`, `state`, `flight`, `dict`.
 
 | Field | On | Meaning |
 |---|---|---|
-| `ts` | all | The observation's own time. |
+| `ts` | all | The observation's own time. While the server carries the character (a fear, a charge) one packet says where it goes, and a `pos` along the way has the time it was sampled, the last one the time the move ends. |
 | `map`, `x`, `y`, `z`, `o` | `key`, `pos`, `flight` | The last known position on a `key` (null before one is known), the sample on a `pos`, the takeoff point on a `flight`. |
 | `data` | `key` | The whole unit state and the whole sheet, every key present. |
 | `data` | `pos` | `{ "jump": 1 }` when the character did not travel there continuously (teleport, new world, login, hearth, graveyard, dungeon port); otherwise absent. A reader never interpolates into a jump. |

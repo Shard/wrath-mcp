@@ -14,7 +14,7 @@
  * name, no health. The spawned-child path (the host draining the recorder
  * through `record_drain`) is covered elsewhere.
  */
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { EventStream, StateCache } from "@wrathbench/sdk";
 import { TraceRecorder } from "../src/record/trace-recorder";
 import type { TraceRow, TraceState } from "../src/record/trace-row";
@@ -398,6 +398,59 @@ describe("trace recorder: state", () => {
     r.feed("SMSG_SPELL_FAILURE", 0x133, { casterGuid: "7", spellId: 116, result: 29 }, 65_600);
     r.rec.poll();
     expect(r.rows()).toEqual([]);
+    r.stop();
+  });
+});
+
+describe("trace recorder: carried by the server", () => {
+  afterEach(() => setSystemTime());
+
+  test("a fear is sampled along its spline and once at its end, stamped by the clock", () => {
+    const r = rig();
+    const T = 1_800_000_000_000;
+    const poll = (ts: number): void => {
+      setSystemTime(T + ts);
+      r.setClock(T + ts);
+      r.rec.poll();
+    };
+    setSystemTime(T);
+    r.rec.start();
+    r.login(1, 100, 200, 10, 0, T);
+    poll(0);
+    r.rows();
+    r.feed("SMSG_MONSTER_MOVE", 0xdd, { guid: "7", pos: { x: 100, y: 200, z: 10 }, destination: { x: 110, y: 200, z: 10 }, durationMs: 1000 }, T + 1000);
+    for (const ts of [1100, 1500, 1900, 2400, 2700, 3000]) poll(ts);
+    const got = r.rows();
+    expect(got.map((x) => [x.kind, x.ts - T, x.x])).toEqual([
+      ["pos", 1100, 101],
+      ["pos", 1500, 105],
+      ["pos", 1900, 109],
+      ["pos", 2000, 110],
+    ]);
+    expect(got.every((x) => x.data === undefined)).toBe(true);
+    r.stop();
+  });
+
+  test("a poll between a flight's spline and its flag samples nothing", () => {
+    const r = rig();
+    const T = 1_800_000_000_000;
+    const poll = (ts: number): void => {
+      setSystemTime(T + ts);
+      r.setClock(T + ts);
+      r.rec.poll();
+    };
+    setSystemTime(T);
+    r.rec.start();
+    r.login(0, 100, 200, 10, 0, T);
+    poll(0);
+    r.rows();
+    r.feed("SMSG_ACTIVATETAXIREPLY", 0x1ae, { reply: 0, ok: true }, T + 1000);
+    r.feed("SMSG_MONSTER_MOVE", 0xdd, { guid: "7", pos: { x: 100, y: 200, z: 10 }, destination: { x: 4000, y: 200, z: 90 }, durationMs: 120_000 }, T + 1010);
+    poll(1100);
+    r.selfFields({ unitFlags: 0x100008 }, T + 1150);
+    poll(1300);
+    poll(1600);
+    expect(r.rows().map((x) => [x.kind, x.ts - T])).toEqual([["flight", 1150], ["state", 1150]]);
     r.stop();
   });
 });
