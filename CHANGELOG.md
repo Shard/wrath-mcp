@@ -873,6 +873,12 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Fixed
 
+- **The Ring of Valor's lifts carry the character.** It hung in the air over
+  its lift until the arena teleported it up 20 s after the gates, or fell
+  through the rising deck to the shaft's floor when it moved or jumped. It
+  now falls onto the deck as a client's does, rides it up, walks on it, and
+  steps off when the lift is up (module/PROTOCOL.md, "An arena's start
+  lifts"). A `move_to` past the deck's edge is `path_incomplete` there.
 - **A move re-sent while walking keeps the ground already covered.** A
   `move_to` that superseded a running one planned and started from the
   server's last heartbeat of the character, up to 500ms behind the stop just

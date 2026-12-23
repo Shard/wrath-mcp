@@ -86,6 +86,13 @@ namespace WrathBench
                 count = std::min(count + 1, 2);
             }
 
+            // The deck under the body rose by `dz`, and the body with it.
+            void Lift(float dz)
+            {
+                for (int i = 0; i < count; ++i)
+                    at[i][2] += dz;
+            }
+
             bool Holds(float x, float y, float z) const
             {
                 for (int i = 0; i < count; ++i)

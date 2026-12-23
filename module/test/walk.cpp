@@ -228,6 +228,8 @@ static void Supersede()
     Check(!sent.Holds(3.0f, 0.0f, 0.0f), "a body moved by something else is held by neither");
     sent.Note(9.0f, 0.0f, 0.0f);
     Check(!sent.Holds(1.0f, 0.0f, 0.0f), "the point before them is forgotten");
+    sent.Lift(2.0f);
+    Check(sent.Holds(5.0f, 0.0f, 2.0f) && !sent.Holds(5.0f, 0.0f, 0.0f), "a deck that rises takes the sent points with it");
 }
 
 int main()
