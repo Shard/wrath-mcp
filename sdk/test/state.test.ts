@@ -2974,12 +2974,15 @@ describe("achievements and flight paths", () => {
     const CHARGE_END = { x: -8830.0, y: 500.0, z: 110.0 };
     // A spline from before the accepted reply (a charge, a fear) is not this
     // flight's: with the flight's own spline missed, the landing leaves
-    // position alone rather than jumping to it.
+    // position where that one had carried the character (1 of its 400 ms)
+    // rather than jumping to its end.
     const stale = StateCache.replay(
       toEvents([verifyWorld(1), selfSpline(2, TAKE_OFF, CHARGE_END, 400), taxiReply(3, 0), unitFlags(4, 0x0010_0008), unitFlags(5, 0x8)]),
       { seed: SEED },
     );
-    expect(stale.self.position?.value).toEqual(TAKE_OFF);
+    expect(stale.self.position?.value.x).toBeCloseTo(TAKE_OFF.x + 10 / 400, 6);
+    expect(stale.self.position?.value.y).toBeCloseTo(TAKE_OFF.y + 5 / 400, 6);
+    expect(stale.self.position?.value.inFlight).toBeUndefined();
     expect(stale.self.taxiEta).toBeUndefined();
 
     // A move of the character's own between the spline and a late flag flip

@@ -899,6 +899,13 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Fixed
 
+- **Own position follows a move the server makes.** `state.self.position`
+  stayed where the character was when a fear, a Polymorph, a charge or a
+  vehicle exit carried it off, until its next own move: every range and
+  distance was then measured from the old spot. It now follows the character's
+  own `SMSG_MONSTER_MOVE` as a client draws it, along the spline while it runs
+  and at its end after, facing the way it was carried, and the session trace
+  samples it. A flight still reads its take-off point until it lands.
 - **The Ring of Valor's lifts carry the character.** It hung in the air over
   its lift until the arena teleported it up 20 s after the gates, or fell
   through the rising deck to the shaft's floor when it moved or jumped. It
