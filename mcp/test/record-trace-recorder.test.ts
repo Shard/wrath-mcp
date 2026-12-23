@@ -430,6 +430,29 @@ describe("trace recorder: carried by the server", () => {
     expect(got.every((x) => x.data === undefined)).toBe(true);
     r.stop();
   });
+
+  test("a poll between a flight's spline and its flag samples nothing", () => {
+    const r = rig();
+    const T = 1_800_000_000_000;
+    const poll = (ts: number): void => {
+      setSystemTime(T + ts);
+      r.setClock(T + ts);
+      r.rec.poll();
+    };
+    setSystemTime(T);
+    r.rec.start();
+    r.login(0, 100, 200, 10, 0, T);
+    poll(0);
+    r.rows();
+    r.feed("SMSG_ACTIVATETAXIREPLY", 0x1ae, { reply: 0, ok: true }, T + 1000);
+    r.feed("SMSG_MONSTER_MOVE", 0xdd, { guid: "7", pos: { x: 100, y: 200, z: 10 }, destination: { x: 4000, y: 200, z: 90 }, durationMs: 120_000 }, T + 1010);
+    poll(1100);
+    r.selfFields({ unitFlags: 0x100008 }, T + 1150);
+    poll(1300);
+    poll(1600);
+    expect(r.rows().map((x) => [x.kind, x.ts - T])).toEqual([["flight", 1150], ["state", 1150]]);
+    r.stop();
+  });
 });
 
 describe("trace recorder: flights and the cap", () => {

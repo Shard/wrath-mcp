@@ -155,6 +155,24 @@ describe("own position on a server spline", () => {
     expect(r.cache.self.position?.value.inFlight).toBeUndefined();
   });
 
+  test("between a flight's spline and its flag the take-off point stands; a missed flight spline costs no later fear", () => {
+    const r = rig();
+    r.feed(1000, "SMSG_ACTIVATETAXIREPLY", 0x1ae, { reply: 0, ok: true });
+    r.spline(1010, [100, 200, 10], [4000, 200, 90], 120_000);
+    setSystemTime(T + 1110);
+    expect(r.cache.self.position).toEqual({ value: HOME, seq: 1, ts: T });
+    r.flags(1150, 0x0010_0008);
+    expect(r.cache.self.position?.value).toEqual({ ...HOME, inFlight: true });
+    expect(r.cache.self.taxiEta?.value.landsAt).toBe(T + 121_010);
+
+    const missed = rig();
+    missed.feed(1000, "SMSG_ACTIVATETAXIREPLY", 0x1ae, { reply: 0, ok: true });
+    missed.flags(1150, 0x0010_0008);
+    missed.flags(60_000, 0x8);
+    missed.spline(70_000, [100, 200, 10], [110, 200, 10], 1000);
+    expect(missed.at(70_500)).toEqual([105, 200, 10]);
+  });
+
   test("distances and ranges are measured from where it is carried to", () => {
     const r = rig();
     r.feed(500, "SMSG_UPDATE_OBJECT", 0x0a9, {

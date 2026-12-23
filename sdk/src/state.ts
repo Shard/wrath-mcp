@@ -2861,6 +2861,13 @@ export class StateCache {
       }
     | undefined;
 
+  /**
+   * An accepted taxi reply said a flight is next: the core launches its spline
+   * right behind it, a tick before `taxiFlight` turns true, so the next own
+   * spline is the flight's and is not followed.
+   */
+  private flightNext = false;
+
   constructor(options: StateCacheOptions = {}) {
     this.chatTail = options.chatTail ?? 200;
     this.notificationTail = options.notificationTail ?? 50;
@@ -4894,7 +4901,10 @@ export class StateCache {
         // The flight's spline follows this reply (`Player::ActivateTaxiPathTo`
         // answers, then launches it), so any older self spline is not this
         // flight's.
-        if (d.ok) this.endSelfSpline(event.ts);
+        if (d.ok) {
+          this.endSelfSpline(event.ts);
+          this.flightNext = true;
+        }
         return;
       }
       case "WB_TALENT_TREE": {
@@ -6168,7 +6178,7 @@ export class StateCache {
 
   /**
    * Our own `SMSG_MONSTER_MOVE`. A launch is followed from its start unless a
-   * flight is in progress; that one is kept for the landing, and is the
+   * flight is in progress or was just accepted; that one is kept for the landing, and is the
    * flight's ETA once `taxiFlight` is (or turns) true — the spline is sent
    * before the flag's values update, which goes out on the next server tick.
    * A stop is the server's word on where the spline left the character
@@ -6185,8 +6195,9 @@ export class StateCache {
     const flying = this.self.taxiFlight?.value === true;
     // One spline launched over another starts where that one had got to.
     if (this.selfSpline?.start !== undefined) this.endSelfSpline(ts);
-    const start = flying ? undefined : { x: d.pos.x, y: d.pos.y, z: d.pos.z };
+    const start = flying || this.flightNext ? undefined : { x: d.pos.x, y: d.pos.y, z: d.pos.z };
     this.selfSpline = { start, destination: { x, y, z }, durationMs: d.durationMs, seq, ts };
+    this.flightNext = false;
     if (flying) this.publishTaxiEta();
   }
 
@@ -6217,6 +6228,7 @@ export class StateCache {
    */
   private endSelfSpline(at: number): void {
     this.ownPosition = this.selfPositionAt(at);
+    this.flightNext = false;
     this.selfSpline = undefined;
     this.self.taxiEta = undefined;
   }
@@ -6361,6 +6373,7 @@ export class StateCache {
         if (flying && !wasFlying) {
           // Take-off: the flight's spline arrived just ahead of this flag.
           this.publishTaxiEta();
+          this.flightNext = false;
           if (this.selfSpline !== undefined) this.selfSpline = { ...this.selfSpline, start: undefined };
           // Nothing moves position until the landing, so it says it is the
           // take-off point rather than reading as where the character is.
