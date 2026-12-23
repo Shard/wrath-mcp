@@ -2757,6 +2757,7 @@ export class StateCache {
     classId: () => this.self.fields.get("class")?.value,
     castSpeed: () => this.self.fields.get("castSpeed")?.value,
     book: () => this.spellBook.keys(),
+    name: (spellId) => this.spellBook.get(spellId)?.name,
     carried: () => new Set(this.carriedItems().flatMap((i) => (i.itemId === undefined ? [] : [i.itemId]))),
     itemId: (guid) => this.nearby.get(guid)?.entry?.value,
     isPotion: (itemId) => {

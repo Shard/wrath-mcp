@@ -20,6 +20,8 @@ export interface CooldownSources {
   castSpeed(): number | undefined;
   /** Every spell id in the spellbook. */
   book(): Iterable<number>;
+  /** A spell's name, which its ranks share. */
+  name(spellId: number): string | undefined;
   /** Every item id worn or carried. */
   carried(): Iterable<number>;
   /** The item id behind an item's guid. */
@@ -212,9 +214,18 @@ export class CooldownTimers {
     else this.start(d.spellId, held?.itemId, at, false);
   }
 
-  /** `SMSG_CLEAR_COOLDOWN`. */
+  /**
+   * `SMSG_CLEAR_COOLDOWN`. The server names the rank that was cast and frees
+   * the ranks its category held with it without a word (Cold Snap,
+   * Preparation). Another spell of the category stays held there, a Fire Ward
+   * behind a cleared Frost Ward, so it stays here.
+   */
   clear(spellId: number, whose: "own" | "pet"): void {
+    const c = this[whose].get(spellId);
     this[whose].delete(spellId);
+    const name = this.from.name(spellId);
+    if (c === undefined || name === undefined) return;
+    for (const [id, other] of this[whose]) if (other.seq === c.seq && this.from.name(id) === name) this[whose].delete(id);
   }
 
   /** `SMSG_MODIFY_COOLDOWN`: a running cooldown's end moves. */

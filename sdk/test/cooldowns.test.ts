@@ -156,6 +156,12 @@ describe("a spell's own cooldown", () => {
     expect(left(world(cast(0, 11), at(1, "SMSG_MODIFY_COOLDOWN", { spellId: 11, guid: ME, deltaMs: -10_000 })), 1000)).toEqual({ 11: 14_000 });
   });
 
+  test("a cleared rank frees the ranks its category held with it, and no other spell of the category", () => {
+    const ranks = [21, 22].map((spellId, i) => ({ spellId, rank: i + 1, name: "Rime Ward", clientCooldown: { category: 56, categoryRecoveryMs: 30_000, family: FAMILY } }));
+    const c = world(at(0, "SMSG_INITIAL_SPELLS", { spells: [...book, ...ranks], cooldowns: [] }), cast(0, 22), at(1, "SMSG_CLEAR_COOLDOWN", { spellId: 22, guid: ME }));
+    expect(left(c, 0)).toEqual({ 12: 30_000, 13: 30_000 });
+  });
+
   test("a login restates them, with the category's other spells the packet leaves out", () => {
     const c = world(cast(0, 11), at(5000, "SMSG_INITIAL_SPELLS", { spells: book, cooldowns: [{ spellId: 12, itemId: 0, category: 0, cooldownMs: 9000, categoryCooldownMs: 0 }] }));
     expect(left(c, 5000)).toEqual({ 12: 9000, 13: 9000 });
