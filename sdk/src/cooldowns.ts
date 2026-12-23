@@ -209,7 +209,12 @@ export class CooldownTimers {
     }
     // Sent twice as an aura ends, and behind a refused cast: neither starts anything.
     if (held?.readyAt !== undefined && Number.isFinite(held.readyAt) && held.readyAt > at.ts) return;
-    if (this.refused?.spellId === d.spellId && at.ts - this.refused.ts <= REFUSED_WITHIN_MS) return;
+    // One event to a refusal: the next is the wait's own end, in the same millisecond or not.
+    const refused = this.refused;
+    if (refused?.spellId === d.spellId) {
+      this.refused = undefined;
+      if (at.ts - refused.ts <= REFUSED_WITHIN_MS) return;
+    }
     if (whose === "pet") this.startPet(d.spellId, at);
     else this.start(d.spellId, held?.itemId, at, false);
   }

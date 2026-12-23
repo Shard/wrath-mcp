@@ -151,6 +151,12 @@ describe("a spell's own cooldown", () => {
     expect(left(world(cast(0, 16), refused), 1)).toEqual({ 16: Number.POSITIVE_INFINITY });
   });
 
+  test("the wait's own end counts though a refusal's event came just before it", () => {
+    const event = (ms: number) => at(ms, "SMSG_COOLDOWN_EVENT", { spellId: 16, guid: ME });
+    const c = world(cast(0, 16), at(8000, "SMSG_CAST_FAILED", { spellId: 16, result: 67 }), event(8000), event(8001), event(8001));
+    expect(left(c, 8001)).toEqual({ 16: 120_000 });
+  });
+
   test("cleared, and moved, where the server says so", () => {
     expect(left(world(cast(0, 11), at(1, "SMSG_CLEAR_COOLDOWN", { spellId: 11, guid: ME })), 2)).toEqual({});
     expect(left(world(cast(0, 11), at(1, "SMSG_MODIFY_COOLDOWN", { spellId: 11, guid: ME, deltaMs: -10_000 })), 1000)).toEqual({ 11: 14_000 });
