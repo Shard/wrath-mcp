@@ -589,6 +589,12 @@ one: a climb's verdict is `path_incomplete` where it was `drop` (Changed).
 
 ### Changed
 
+- **`attackStart` selects what it attacks.** A client attacks its selected
+  target; the SDK sent the swing alone, so a cast with no target after it
+  (Slice and Dice) had no enemy to go by and was refused `bad_targets`. It
+  now sends `CMSG_SET_SELECTION` first when the target is not already the
+  selection. A friend selected before is no longer: a heal with no target
+  then goes to the caster. `killTarget` sends what it did.
 - **`state.cooldowns()` lists what the action bar shows as not ready.** It had
   only the cooldowns the server announced, which are few: an ordinary spell's
   is started by the client itself. It now runs them as a client does, from the
