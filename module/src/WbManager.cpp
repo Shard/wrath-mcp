@@ -453,6 +453,7 @@ namespace WrathBench
         // Drive synthesized movement. World thread: maps are not
         // mid-update here, so reading player state and QueuePacket are both safe.
         TickClientAnswers();
+        TickLifts(nowMs);
         TickMovers(nowMs);
         TickArcs(nowMs);
         TickGrounded(nowMs);
@@ -2068,6 +2069,39 @@ namespace WrathBench
         return nullptr;
     }
 
+    // The start lifts of an arena (the Ring of Valor's two): battleground
+    // scripts add them as plain game objects, so Map::GetAllTransports has
+    // none of them and FindTransportAt never sees one. A client treats such a
+    // lift as any transport while GO_FLAG_TRANSPORT stands on it; the server
+    // takes the flag off when the lift is up, and its deck is arena floor
+    // from then on (BattlegroundRV::PostUpdateImpl). So a lift is one only
+    // while it has the flag. World thread only.
+    static constexpr float LIFT_STAND = 1.5f;     // the feet are on the deck within this of it
+    static constexpr float LIFT_DROP = 12.0f;     // a body put this far over a deck falls to it (the arena's start point is 6.8y over)
+    static constexpr float LIFT_STEP = 0.5f;      // how fine a walk on a deck is tested for the deck's edge
+    static constexpr int64_t LIFT_RETRY_MS = 1000; // the server answers a packet on its next session update
+
+    static Transport* RunningLift(Map* map, uint64_t guid)
+    {
+        // A guid is its map's own: one kept from an arena says nothing on the
+        // map the character has just been sent to.
+        Transport* t = guid && map->IsBattleArena() ? map->GetTransport(ObjectGuid(guid)) : nullptr;
+        return t && t->IsInWorld() && t->IsStaticTransport() && t->HasGameObjectFlag(GO_FLAG_TRANSPORT) ? t : nullptr;
+    }
+
+    // The deck at x,y: the lift's own model from `up` over z to `down` under it.
+    static bool DeckUnder(Transport const* lift, Unit const* mover, float x, float y, float z, float up, float down, float* deckZ)
+    {
+        if (!lift->m_model)
+            return false;
+        float dist = up + down;
+        G3D::Ray const ray(G3D::Vector3(x, y, z + up), G3D::Vector3(0.0f, 0.0f, -1.0f));
+        if (!lift->m_model->intersectRay(ray, dist, false, mover->GetPhaseMask(), VMAP::ModelIgnoreFlags::Nothing))
+            return false;
+        *deckZ = z + up - dist;
+        return true;
+    }
+
     // Closed doors on a ground walk (docs/CONTRACTS.md "Pathing"). The mmaps
     // are built without game objects, so the mesh routes through a doorway
     // whatever the door's state, and a client's character cannot walk
@@ -2484,7 +2518,13 @@ namespace WrathBench
     // vehicle or a possessed unit is never walked onto a tram car or a boat.
     static Transport* TransportUnder(BenchSession& s, Unit* mover, float x, float y, float z)
     {
-        return IsOwnCharacter(s, mover) ? FindTransportAt(mover->GetMap(), x, y, z) : nullptr;
+        if (!IsOwnCharacter(s, mover))
+            return nullptr;
+        float deckZ = 0.0f;
+        if (Transport* lift = RunningLift(mover->GetMap(), s.liftGuid))
+            if (DeckUnder(lift, mover, x, y, z, LIFT_STAND, LIFT_STAND, &deckZ))
+                return lift;
+        return FindTransportAt(mover->GetMap(), x, y, z);
     }
 
     // The MovementInfo of a unit as it stands, for the packets a client sends
@@ -5492,8 +5532,48 @@ namespace WrathBench
             Map* map = mover->GetMap();
             Transport* const fromT = startT ? startT : FindTransportAt(map, start.x, start.y, start.z);
             Transport* targetT = FindTransportAt(map, x, y, z);
+            Transport* const lift = mover == player && !flying ? RunningLift(map, s->liftGuid) : nullptr;
+            float deckZ = 0.0f;
             if (flying)
                 planFlight(r);
+            // On an arena's start lift the deck is all there is to walk on:
+            // straight toward the point, and no farther than the deck's edge,
+            // which ends the route as the end of the mesh does. The height
+            // asked for is not judged: the deck rises under whatever was read.
+            else if (lift && DeckUnder(lift, mover, start.x, start.y, start.z, LIFT_STAND, LIFT_STAND, &deckZ))
+            {
+                transportLeg = true;
+                WbVec last{ start.x, start.y, deckZ };
+                float const dx = x - start.x, dy = y - start.y;
+                float const across = std::sqrt(dx * dx + dy * dy);
+                bool edge = false;
+                for (float t = 0.0f; t < across && !edge; )
+                {
+                    t = std::min(t + LIFT_STEP, across);
+                    float const px = start.x + dx * t / across, py = start.y + dy * t / across;
+                    edge = !DeckUnder(lift, mover, px, py, last.z, LIFT_STAND, LIFT_STAND, &deckZ);
+                    if (!edge)
+                        last = { px, py, deckZ };
+                }
+                if (edge)
+                {
+                    r.status = "path_incomplete";
+                    r.hasReached = true;
+                    r.reachedX = last.x; r.reachedY = last.y; r.reachedZ = last.z;
+                }
+                else
+                {
+                    r.points.push_back(start);
+                    r.points.push_back(last);
+                    if (std::fabs(last.z - z) > 1.0f)
+                    {
+                        r.hasMeshZ = true;
+                        r.meshZ = last.z;
+                    }
+                }
+                Audit(*s, "action", Json::Writer().Add("op", "move_lift_leg").Add("moveId", moveId)
+                    .Add("edge", edge).Add("z", (double)z).Add("deckZ", (double)last.z).Str());
+            }
             // The straight leg is short in height as it is across: it ends at
             // the z asked for where no ground is found under it, and no
             // client's character crosses more than a deck's height that way.
@@ -7731,7 +7811,7 @@ namespace WrathBench
                 uint32 const flags = a.intoWater ? uint32(MOVEMENTFLAG_SWIMMING) : uint32(MOVEMENTFLAG_NONE);
                 uint16 const opcode = a.intoWater ? MSG_MOVE_START_SWIM : MSG_MOVE_FALL_LAND;
                 char const* name = a.intoWater ? "MSG_MOVE_START_SWIM" : "MSG_MOVE_FALL_LAND";
-                SendMovePacket(*s, player, opcode, flags, l.x, l.y, l.z, a.o, FindTransportAt(player->GetMap(), l.x, l.y, l.z));
+                SendMovePacket(*s, player, opcode, flags, l.x, l.y, l.z, a.o, TransportUnder(*s, player, l.x, l.y, l.z));
                 Audit(*s, "action", Json::Writer().Add("op", "move_pkt").Add("opcode", name).Add("cause", a.cause)
                     .Raw("pos", PosJson(l.x, l.y, l.z, a.o)).Str());
                 Json::Writer w;
@@ -8518,6 +8598,107 @@ namespace WrathBench
         }
     }
 
+    // An arena's start lifts (RunningLift). The arena puts a character in the
+    // air over its deck; a client's falls onto it, says it stands on it, is
+    // carried up by it, and walks on as from any floor once the lift is up.
+    // This tick is those three things: the fall (an arc, TickArcs), the
+    // boarding packet, and the packet that leaves the lift once it is no
+    // transport any more. That last one matters: the server moves a passenger
+    // without a word, so to everyone else the character stands where its last
+    // packet had it. Before TickMovers: a walk on the deck is in world
+    // coordinates, which rise with it.
+    void Manager::TickLifts(int64_t nowMs)
+    {
+        std::vector<std::shared_ptr<BenchSession>> sessions;
+        {
+            std::lock_guard<std::mutex> lock(_sessMutex);
+            for (auto& [token, s] : _byToken)
+                if (!s->tearingDown.load() && s->phase.load() == BenchSession::P_INWORLD)
+                    sessions.push_back(s);
+        }
+        for (auto& s : sessions)
+        {
+            if (!s->ws || sWorldSessionMgr->FindSession(s->accountId) != s->ws)
+                continue;
+            Player* player = s->ws->GetPlayer();
+            if (!player || !player->IsInWorld() || player->IsBeingTeleported() || !player->GetMap()->IsBattleArena())
+            {
+                s->liftGuid = 0;
+                continue;
+            }
+            Map* map = player->GetMap();
+            float const x = player->GetPositionX(), y = player->GetPositionY(), z = player->GetPositionZ();
+            float deckZ = 0.0f;
+            Transport* lift = RunningLift(map, s->liftGuid);
+            if (!lift)
+            {
+                s->liftGuid = 0;
+                std::vector<uint64_t> known; // sent to this client: its own object cache
+                {
+                    std::lock_guard<std::mutex> lock(s->objMutex);
+                    for (auto const& [guid, type] : s->knownObjects)
+                        if (ObjectGuid(guid).GetHigh() == HighGuid::Transport)
+                            known.push_back(guid);
+                }
+                for (uint64_t const guid : known)
+                {
+                    Transport* t = RunningLift(map, guid);
+                    if (!t || !DeckUnder(t, player, x, y, z, LIFT_STAND, LIFT_DROP, &deckZ))
+                        continue;
+                    lift = t;
+                    s->liftGuid = guid;
+                    s->liftZ = t->GetPositionZ();
+                    break;
+                }
+            }
+            MoveState& m = s->move;
+            if (lift)
+            {
+                float const rise = lift->GetPositionZ() - s->liftZ;
+                s->liftZ = lift->GetPositionZ();
+                if (rise != 0.0f && m.active && !m.moverGuid && player->GetTransport() == lift)
+                {
+                    for (WbVec& p : m.points)
+                        p.z += rise;
+                    m.curZ += rise;
+                    m.destZ += rise;
+                    m.meshZ += rise;
+                    m.sent.Lift(rise);
+                }
+            }
+            // A body lies where it is and rides on; a released ghost walks, so it
+            // boards and leaves as the living do.
+            bool const body = !player->IsAlive() && !player->HasPlayerFlag(PLAYER_FLAGS_GHOST);
+            if (m.active || s->arc.active || player->GetVehicle() || body
+                || (s->liftSentMs && nowMs - s->liftSentMs < LIFT_RETRY_MS))
+                continue;
+            Transport* const aboard = player->GetTransport();
+            char const* op = nullptr;
+            if (!lift && aboard && aboard->IsStaticTransport())
+                op = "lift_leave";
+            else if (lift && aboard != lift && DeckUnder(lift, player, x, y, z, LIFT_STAND, LIFT_DROP, &deckZ))
+            {
+                if (z - deckZ > LIFT_STAND)
+                {
+                    FallInfo jump;
+                    jump.sinAngle = std::sin(player->GetOrientation());
+                    jump.cosAngle = std::cos(player->GetOrientation());
+                    StartArc(*s, player, "fall", x, y, z, player->GetOrientation(), 0.0f, 0.0f, 0.0f, MOVEMENTFLAG_NONE, jump, nowMs);
+                    continue;
+                }
+                op = "lift_board";
+            }
+            if (!op)
+                continue;
+            s->liftSentMs = nowMs;
+            float const atZ = lift ? deckZ : z;
+            SendMovePacket(*s, player, MSG_MOVE_HEARTBEAT, MOVEMENTFLAG_NONE, x, y, atZ, player->GetOrientation(), lift);
+            Audit(*s, "action", Json::Writer().Add("op", op)
+                .AddGuid("transport", (uint64_t)(lift ? lift : aboard)->GetGUID().GetRawValue())
+                .Raw("pos", PosJson(x, y, atZ, player->GetOrientation())).Str());
+        }
+    }
+
     // While a character rides a transport and is not walking, the server moves
     // it (StaticTransport/MotionTransport::UpdatePassengerPositions) and tells
     // the client nothing — a client computes its own position from the
@@ -8546,6 +8727,10 @@ namespace WrathBench
             }
             if (s->lastRideEmitMs && nowMs - s->lastRideEmitMs < 1000)
                 continue;
+            // A start lift stands still through the arena's preparation: nothing to say until it moves.
+            if (s->liftGuid == t->GetGUID().GetRawValue() && player->GetPositionZ() == s->liftRideZ)
+                continue;
+            s->liftRideZ = player->GetPositionZ();
             s->lastRideEmitMs = nowMs;
             Json::Writer w;
             w.AddGuid("transportGuid", (uint64_t)t->GetGUID().GetRawValue()).Add("transportEntry", t->GetEntry());

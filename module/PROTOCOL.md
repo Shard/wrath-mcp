@@ -2469,6 +2469,22 @@ moves the character and the module reports where it is as
 `WB_RIDE_PROGRESS`. No "activate transport" action exists: boarding is
 walking onto the car.
 
+An arena's start lifts. The Ring of Valor puts each side in the air over a
+lift (`goType` 11) that rises into the arena when the gates open. It is a
+transport to a client while `GO_FLAG_TRANSPORT` stands on it, and arena floor
+once the server takes the flag off. The module does what a client's physics
+does there: the character falls onto the deck (`WB_SELF_MOVE`, `cause`
+`fall`), its next packet boards the lift, the server carries it up
+(`WB_RIDE_PROGRESS`, only while the height changes), and when the flag goes a
+packet without the transport block leaves it, which is also what tells
+everyone else how high it stands. On the deck a `move_to` is the straight
+line toward its point and ends where the deck does: `arrived` for a point
+over the deck, whatever its `z` (`meshZ` when that was more than 1y off),
+else `path_incomplete` with `reachedPos` at the edge, `force` or not. A
+`jump` is `on_transport` there, as on any transport. The deck is the lift's
+own model straight under the character (`move_lift_leg`, `lift_board` and
+`lift_leave` in the audit). Such a lift gets no `WB_TRANSPORT_PROGRESS`.
+
 The car itself is observable the way a client sees it: a
 transport's create block serves `goType` 11 and `pathProgress`, the module
 asks `CMSG_GAMEOBJECT_QUERY` for its name like any other game object, and

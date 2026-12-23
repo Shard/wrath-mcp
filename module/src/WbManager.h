@@ -285,6 +285,14 @@ namespace WrathBench
 
         // WB_RIDE_PROGRESS pacing while aboard a transport (world thread only).
         int64_t lastRideEmitMs{0};
+        // The arena start lift under the character (TickLifts), 0 for none:
+        // its guid, its height at the last tick, when a boarding or leaving
+        // packet last went out, and the height last reported aboard it.
+        // World thread only.
+        uint64_t liftGuid{0};
+        float liftZ{0};
+        int64_t liftSentMs{0};
+        float liftRideZ{0};
         // TickTransports: last WB_TRANSPORT_PROGRESS batch for this session,
         // and the transports that batch reported as within range (a car
         // leaving the range gets one last report saying so). World thread only.
@@ -848,6 +856,7 @@ namespace WrathBench
         void NoteFlightState(BenchSession& s, bool force = false);
         void StartArc(BenchSession& s, Unit* mover, char const* cause, float x, float y, float z, float o,
             float vx, float vy, float vz, uint32 moveFlags, FallInfo const& jump, int64_t nowMs);
+        void TickLifts(int64_t nowMs);
         void TickRiders(int64_t nowMs);
         void TickTransports(int64_t nowMs);
         void FinishMove(BenchSession& s, char const* status);
