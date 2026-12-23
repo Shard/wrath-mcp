@@ -16,7 +16,7 @@
 
 import type { PetActionBarButton } from "./protocol";
 import type { GuidKey } from "./guid";
-import type { BagSlotItem, WornBag } from "./state";
+import type { BagSlotItem, SpellCooldown, WornBag } from "./state";
 
 // ------------------------------------------------------------------ pets
 
@@ -75,7 +75,8 @@ export interface PetState {
    * the buttons. `passive` is the list's word; a button is castable.
    */
   readonly spells: readonly PetSpellEntry[];
-  readonly cooldowns: readonly { readonly spellId: number; readonly cooldownMs: number; readonly categoryCooldownMs: number }[];
+  /** The pet's spells that cannot be cast yet, as `state.cooldowns()` gives the character's own; its global cooldown is not among them. */
+  readonly cooldowns: readonly SpellCooldown[];
   readonly seq: number;
   readonly ts: number;
 }

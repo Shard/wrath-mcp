@@ -91,7 +91,7 @@ test("a learned spell's event line says which spell, and leaves its recipe to st
   const { host, stub } = await rig();
   await host.evalSnippet(LOGIN);
   await until("a subscriber", async () => ((await host.stateSnapshot())["observation"] as { connected: boolean }).connected);
-  stub.push(null, { opcode: "SMSG_LEARNED_SPELL", data: { spellId: 9001, rank: 1, name: "Smelt Tin", reagents: [{ itemId: 9002, count: 2 }], spellFocus: 3, creates: { itemId: 9003, count: 1 }, skillId: 186, yellowAt: 25, grayAt: 70 } });
+  stub.push(null, { opcode: "SMSG_LEARNED_SPELL", data: { spellId: 9001, rank: 1, name: "Smelt Tin", reagents: [{ itemId: 9002, count: 2 }], spellFocus: 3, creates: { itemId: 9003, count: 1 }, skillId: 186, yellowAt: 25, grayAt: 70, clientCooldown: { startRecoveryMs: 1500, startRecoveryCategory: 133 } } });
   await until("the event", async () => (await host.recentEvents(5)).some((e) => e.opcode === "SMSG_LEARNED_SPELL"));
   expect((await host.recentEvents(5)).find((e) => e.opcode === "SMSG_LEARNED_SPELL")!.data).toEqual({ spellId: 9001, rank: 1, name: "Smelt Tin" });
   expect((await host.evalSnippet("state.spell(9001).recipe.reagents[0].itemId")).value).toBe("9002");

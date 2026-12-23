@@ -66,7 +66,9 @@ export function moveEtaMs(event: StreamEvent | undefined): number | undefined {
  * range, and so does a world state's change, about three a second for each
  * moving capture-point slider in an outdoor PvP zone; the cache folds both
  * (a unit's `threat`, `self.worldStates`). The threat list's removal and
- * clear, and the zone's initial world states, are kept.
+ * clear, and the zone's initial world states, are kept. A spell modifier's
+ * total comes one packet per family bit, tens at a login; the cache folds each
+ * into the cooldowns it works out.
  */
 const UNRETAINED_OPCODES: ReadonlySet<string> = new Set([
   "SMSG_PARTY_MEMBER_STATS",
@@ -74,6 +76,8 @@ const UNRETAINED_OPCODES: ReadonlySet<string> = new Set([
   "SMSG_THREAT_UPDATE",
   "SMSG_HIGHEST_THREAT_UPDATE",
   "SMSG_UPDATE_WORLD_STATE",
+  "SMSG_SET_FLAT_SPELL_MODIFIER",
+  "SMSG_SET_PCT_SPELL_MODIFIER",
 ]);
 
 const STREAM_GAP_ID = -1;

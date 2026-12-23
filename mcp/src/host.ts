@@ -33,11 +33,11 @@ import { MCP_PACKAGE_VERSION } from "./version";
 import { Workspace } from "./workspace";
 
 /**
- * Ambient motion, out-of-sight party frames, threat list updates and world
- * state changes: folded out of `recent_events` unless asked for, as its fold
+ * Ambient motion, out-of-sight party frames, threat list updates, world state
+ * changes and spell modifier totals: folded out of `recent_events` unless asked for, as its fold
  * note says. The state cache keeps them all.
  */
-const AMBIENT = /^(SMSG_MONSTER_MOVE|MSG_MOVE_|SMSG_PARTY_MEMBER_STATS|SMSG_THREAT_UPDATE|SMSG_HIGHEST_THREAT_UPDATE|SMSG_UPDATE_WORLD_STATE)/;
+const AMBIENT = /^(SMSG_MONSTER_MOVE|MSG_MOVE_|SMSG_PARTY_MEMBER_STATS|SMSG_THREAT_UPDATE|SMSG_HIGHEST_THREAT_UPDATE|SMSG_UPDATE_WORLD_STATE|SMSG_SET_(FLAT|PCT)_SPELL_MODIFIER)/;
 
 /** The bare stack's rendering: one event per line, and the snapshot's own fields as JSON. */
 export const PLAIN_RENDER: CoreToolRender<CoreToolContext> = {

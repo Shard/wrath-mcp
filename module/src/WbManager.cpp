@@ -10270,6 +10270,27 @@ namespace WrathBench
             player->GetReputationMgr().SendInitialReputations();
             player->GetAchievementMgr()->SendAllAchievementData();
 
+            // The spell modifiers a connected client has been told of, as the
+            // core restates them to a client that logs into its character
+            // (WorldSession::HandlePlayerLoginToCharInWorld): every non-zero
+            // total, for the two ops the tap serves.
+            for (SpellModOp op : { SPELLMOD_COOLDOWN, SPELLMOD_GLOBAL_COOLDOWN })
+                for (SpellModType type : { SPELLMOD_FLAT, SPELLMOD_PCT })
+                    for (uint32 bit = 0; bit < 96; ++bit)
+                    {
+                        flag96 mask;
+                        mask[bit / 32] = uint32(1) << (bit % 32);
+                        int32 total = 0;
+                        for (SpellModifier const* mod : player->GetSpellModList(op))
+                            if (mod->type == type && (mod->mask & mask))
+                                total += mod->value;
+                        if (!total)
+                            continue;
+                        WorldPacket data(type == SPELLMOD_FLAT ? SMSG_SET_FLAT_SPELL_MODIFIER : SMSG_SET_PCT_SPELL_MODIFIER, 1 + 1 + 4);
+                        data << uint8(bit) << uint8(op) << int32(total);
+                        player->SendDirectMessage(&data);
+                    }
+
             // What Map::AddPlayerToMap sends. The transports on the map: always
             // at a client, never in its visibility set
             // (ObjectVisibilityContainer::LinkWorldObjectVisibility skips them).
@@ -10933,7 +10954,7 @@ namespace WrathBench
             f.AddGuid(key, uint64_t(h.lo) | (uint64_t(h.hi) << 32));
     }
 
-    static std::string DecodeValuesBlock(WorldPacket& p, uint8 typeId, uint32* entryOut, uint32* petNumberOut = nullptr,
+    static std::string DecodeValuesBlock(WorldPacket& p, uint8 typeId, bool self, uint32* entryOut, uint32* petNumberOut = nullptr,
         uint64_t* corpseOwnerOut = nullptr)
     {
         uint8 blockCount; p >> blockCount;
@@ -10951,6 +10972,14 @@ namespace WrathBench
             if (!(mask[i >> 5] & (1u << (i & 31))))
                 continue;
             uint32 v; p >> v;
+            // The haste a client scales its own global cooldown by (1 with
+            // none, less when hasted). Every unit has the field; it is served
+            // on the session's own character, the one whose timers it runs.
+            if (self && i == UNIT_MOD_CAST_SPEED)
+            {
+                f.Add("castSpeed", FloatOf(v));
+                continue;
+            }
             AppendNamedField(f, typeId, i, v, g, entryOut, petNumberOut);
         }
         if (g.target.hasLo)
@@ -10977,6 +11006,8 @@ namespace WrathBench
         // (petNumber, guid): a client asks a pet's given name once per pet
         // number it sees; the answer is SMSG_PET_NAME_QUERY_RESPONSE.
         std::vector<std::pair<uint32, uint64_t>> petNameQueries;
+        Player const* own = ws ? ws->GetPlayer() : nullptr;
+        uint64_t const selfGuid = own ? own->GetGUID().GetRawValue() : 0;
 
         Json::Writer top;
         std::string objects = "[";
@@ -11002,7 +11033,7 @@ namespace WrathBench
                                 typeId = it->second;
                         }
                         o.Add("update", "values").AddGuid("guid", (uint64_t)guid);
-                        std::string fields = DecodeValuesBlock(p, typeId, nullptr);
+                        std::string fields = DecodeValuesBlock(p, typeId, guid == selfGuid, nullptr);
                         o.Raw("fields", fields);
                         break;
                     }
@@ -11023,7 +11054,7 @@ namespace WrathBench
                         DecodeMovementBlockUpd(p, o);
                         uint32 entry = 0, petNumber = 0;
                         uint64_t corpseOwner = 0;
-                        std::string fields = DecodeValuesBlock(p, typeId, &entry, &petNumber, &corpseOwner);
+                        std::string fields = DecodeValuesBlock(p, typeId, guid == selfGuid, &entry, &petNumber, &corpseOwner);
                         o.Raw("fields", fields);
                         {
                             std::lock_guard<std::mutex> lock(s.objMutex);
@@ -11221,6 +11252,18 @@ namespace WrathBench
             w.Add("name", info->SpellName[0]);
     }
 
+    // Where a cast came from, off the head of SMSG_SPELL_START / SMSG_SPELL_GO:
+    // the item it was used from (the first packGUID, which is the caster's own
+    // otherwise), and whether another spell set it off (CAST_FLAG_PENDING),
+    // for which a client starts no cooldown. Each is left out when it is not so.
+    static void AddCastOrigin(Json::Writer& w, uint64 castSource, uint64 caster, uint32 castFlags)
+    {
+        if (castSource != caster && ObjectGuid(castSource).IsItem())
+            w.AddGuid("castItemGuid", (uint64_t)castSource);
+        if (castFlags & CAST_FLAG_PENDING)
+            w.Add("triggered", true);
+    }
+
     // The five (u32 item id, u32 count) cost rows of a refund packet
     // (MAX_ITEM_EXTENDED_COST_REQUIREMENTS); rows with no item are left out.
     static std::string RefundCostRows(WorldPacket& p)
@@ -11354,6 +11397,39 @@ namespace WrathBench
         }
     }
 
+    // What a client needs to run a spell's cooldown timers itself, as its own
+    // Spell.dbc and SpellCategory.dbc have it: the recovery columns, the
+    // global cooldown's length and category, the family bits its modifiers
+    // (SMSG_SET_FLAT/PCT_SPELL_MODIFIER) are keyed on, and the attribute words
+    // and damage class its rules read. Raw columns, zeros left out; what they
+    // mean is the SDK's. Read from the DBC store, not the server's corrected
+    // SpellInfo, which a client never sees. Nothing for a spell with no timer
+    // of either kind.
+    static void AddClientCooldown(Json::Writer& w, uint32 spellId)
+    {
+        SpellEntry const* e = sSpellStore.LookupEntry(spellId);
+        if (!e || !(e->RecoveryTime || e->CategoryRecoveryTime || e->Category || e->StartRecoveryTime || e->StartRecoveryCategory))
+            return;
+        Json::Writer c;
+        auto add = [&c](char const* key, uint32 v) { if (v) c.Add(key, v); };
+        add("recoveryMs", e->RecoveryTime);
+        add("category", e->Category);
+        add("categoryRecoveryMs", e->CategoryRecoveryTime);
+        if (SpellCategoryEntry const* cat = sSpellCategoryStore.LookupEntry(e->Category))
+            add("categoryFlags", cat->Flags);
+        add("startRecoveryMs", e->StartRecoveryTime);
+        add("startRecoveryCategory", e->StartRecoveryCategory);
+        add("family", e->SpellFamilyName);
+        if (e->SpellFamilyFlags[0] || e->SpellFamilyFlags[1] || e->SpellFamilyFlags[2])
+            c.Raw("familyFlags", "[" + std::to_string(e->SpellFamilyFlags[0]) + "," + std::to_string(e->SpellFamilyFlags[1])
+                + "," + std::to_string(e->SpellFamilyFlags[2]) + "]");
+        add("dmgClass", e->DmgClass);
+        add("attributes", e->Attributes);
+        add("attributesEx3", e->AttributesEx3);
+        add("attributesEx6", e->AttributesEx6);
+        w.Raw("clientCooldown", c.Str());
+    }
+
     // A spellbook row's stance facts, as the client's own Spell.dbc has them:
     // the forms the spell may be cast in (`stances`) and may not
     // (`stancesNot`), and the form a form-changing spell puts the caster in
@@ -11380,6 +11456,7 @@ namespace WrathBench
                 break;
             }
         AddRecipeFields(w, spellId, e);
+        AddClientCooldown(w, spellId);
     }
 
     static std::string SpellJson(uint32 spellId)
@@ -11951,6 +12028,7 @@ namespace WrathBench
                     p >> castCount >> spellId >> castFlags >> timer;
                     w.AddGuid("casterGuid", (uint64_t)caster).Add("spellId", spellId)
                      .Add("castTimeMs", timer);
+                    AddCastOrigin(w, castSource, caster, castFlags);
                     ReadSpellTargets(p, w);
                     break;
                 }
@@ -11983,6 +12061,7 @@ namespace WrathBench
                     }
                     misses += "]";
                     w.AddGuid("casterGuid", (uint64_t)caster).Add("spellId", spellId);
+                    AddCastOrigin(w, castSource, caster, castFlags);
                     w.Raw("hitGuids", hits).Raw("misses", misses);
                     // A Death Knight's rune list (CAST_FLAG_RUNE_LIST 0x00200000,
                     // Spell::SendSpellGo), the only packet that tells a client
@@ -12493,7 +12572,14 @@ namespace WrathBench
                         uint32 spellId, cd; p >> spellId >> cd;
                         if (!first) cds += ',';
                         first = false;
-                        cds += Json::Writer().Add("spellId", spellId).Add("cooldownMs", cd).Str();
+                        Json::Writer row;
+                        row.Add("spellId", spellId).Add("cooldownMs", cd);
+                        // 0 ms is the global cooldown alone, for a spell no
+                        // book holds (a weapon swap in combat,
+                        // Player::SwapItem): its length is in the client's own row.
+                        if (!cd)
+                            AddClientCooldown(row, spellId);
+                        cds += row.Str();
                     }
                     cds += "]";
                     w.AddGuid("guid", (uint64_t)guid).Add("flags", (uint32)flags).Raw("cooldowns", cds);
@@ -12506,6 +12592,38 @@ namespace WrathBench
                     name = "SMSG_COOLDOWN_EVENT";
                     uint32 spellId; uint64 guid; p >> spellId >> guid;
                     w.Add("spellId", spellId).AddGuid("guid", (uint64_t)guid);
+                    break;
+                }
+                // Player::ModifySpellCooldown: the running cooldown's end
+                // moves by a signed number of ms (Readiness and the like).
+                case SMSG_MODIFY_COOLDOWN:
+                {
+                    name = "SMSG_MODIFY_COOLDOWN";
+                    uint32 spellId; uint64 guid; int32 delta; p >> spellId >> guid >> delta;
+                    w.Add("spellId", spellId).AddGuid("guid", (uint64_t)guid).Add("deltaMs", delta);
+                    break;
+                }
+                // Player::ApplyEquipCooldown: an item with a use effect was
+                // just put on, and a client shows it the 30 s it must wait.
+                case SMSG_ITEM_COOLDOWN:
+                {
+                    name = "SMSG_ITEM_COOLDOWN";
+                    uint64 guid; uint32 spellId; p >> guid >> spellId;
+                    w.AddGuid("itemGuid", (uint64_t)guid).Add("spellId", spellId);
+                    break;
+                }
+                // Player::AddSpellMod: u8 family bit (0-95), u8 SpellModOp, i32
+                // the total of every modifier of that kind on that bit. The two
+                // ops a cooldown timer reads are served; the rest (a burst per
+                // proc, one packet a bit) go to the drop census.
+                case SMSG_SET_FLAT_SPELL_MODIFIER:
+                case SMSG_SET_PCT_SPELL_MODIFIER:
+                {
+                    uint8 bit, op; int32 total; p >> bit >> op >> total;
+                    if (op != SPELLMOD_COOLDOWN && op != SPELLMOD_GLOBAL_COOLDOWN)
+                        return false;
+                    name = opcode == SMSG_SET_FLAT_SPELL_MODIFIER ? "SMSG_SET_FLAT_SPELL_MODIFIER" : "SMSG_SET_PCT_SPELL_MODIFIER";
+                    w.Add("bit", (uint32)bit).Add("op", (uint32)op).Add("total", total);
                     break;
                 }
                 case SMSG_CLEAR_COOLDOWN:
@@ -12838,6 +12956,7 @@ namespace WrathBench
                         {
                             b.Add("spellId", action).Add("autocast", type == 0xC1);
                             AddSpellFields(b, action);
+                            AddClientCooldown(b, action);
                         }
                         bar += b.Str();
                     }
@@ -12853,6 +12972,7 @@ namespace WrathBench
                         Json::Writer sp;
                         sp.Add("spellId", spellId).Add("active", active).Add("autocast", active == 0xC1);
                         AddSpellFields(sp, spellId);
+                        AddClientCooldown(sp, spellId);
                         spells += sp.Str();
                     }
                     spells += "]";
@@ -14514,6 +14634,16 @@ namespace WrathBench
                         if (SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId))
                             if (info->SpellName[0])
                                 sp.Add("name", info->SpellName[0]);
+                        // The item's own cooldown for the effect, as the
+                        // template states it, over the spell's client row:
+                        // an on-use effect's alone, the one a client times.
+                        if (trigger == ITEM_SPELLTRIGGER_ON_USE || trigger == ITEM_SPELLTRIGGER_ON_NO_DELAY_USE)
+                        {
+                            if (int32(cd) > 0) sp.Add("cooldownMs", cd);
+                            if (cat) sp.Add("category", cat);
+                            if (int32(catCd) > 0) sp.Add("categoryCooldownMs", catCd);
+                            AddClientCooldown(sp, spellId);
+                        }
                         spells += sp.Str();
                     }
                     spells += "]";

@@ -1493,7 +1493,9 @@ Delivery guarantees:
   functions: first the senders of `Player::SendInitialPacketsBeforeAddToMap`
   whose packets are on the event whitelist — `SMSG_BINDPOINTUPDATE`,
   `SMSG_TALENTS_INFO`, `SMSG_INITIAL_SPELLS` (with its cooldowns),
-  `SMSG_INITIALIZE_FACTIONS`, `SMSG_ALL_ACHIEVEMENT_DATA`; then what
+  `SMSG_INITIALIZE_FACTIONS`, `SMSG_ALL_ACHIEVEMENT_DATA`; then the spell
+  modifiers of the two served ops, every total that is not zero, as the core
+  restates them to a client that logs back into its character; then what
   `Map::AddPlayerToMap` sends — `Map::SendInitTransports` (the transports on
   the map), `Map::SendInitSelf` (a create block for every item and bag the
   character carries, then its own create block with `"self": true` and every
@@ -2031,7 +2033,8 @@ not need it, docs/CONTRACTS.md):
   PUBLIC owner fields as guid strings — a pet's master; `"0"` when unset) and
   `petNumber` (UNIT_FIELD_PETNUMBER; on first sight of a unit with a non-zero
   one the module issues the `CMSG_PET_NAME_QUERY` a client does, once per
-  number per session), `channelSpell` and `channelObjectGuid`
+  number per session), `castSpeed` (`UNIT_MOD_CAST_SPEED`, on the session's own character
+  alone: 1 with no haste, less with it), `channelSpell` and `channelObjectGuid`
   (UNIT_CHANNEL_SPELL and UNIT_FIELD_CHANNEL_OBJECT, PUBLIC: the spell a unit
   is channelling and what at, set by `Spell::SendChannelStart` and cleared to
   0 / `"0"` by the channel's end)
@@ -2585,8 +2588,8 @@ Combat:
 | `SMSG_ATTACKERSTATEUPDATE` | 0x14A | compact: `{ "attackerGuid", "victimGuid", "hitInfo": <u32>, "damage", "overkill", "absorb", "resist", "blocked", "victimState": <u8>, "miss": <bool>, "crit": <bool> }` — per-school sub-damages are summed, not itemized |
 | `SMSG_ATTACKSWING_NOTINRANGE` | 0x145 | `{}` — a ready melee swing was refused: the victim is out of melee range (see the latch note below) |
 | `SMSG_ATTACKSWING_BADFACING` | 0x146 | `{}` — a ready melee swing was refused: the victim is outside the attacker's front arc |
-| `SMSG_SPELL_START` | 0x131 | compact: `{ "casterGuid", "spellId", "castTimeMs", "targetGuid"? }` |
-| `SMSG_SPELL_GO` | 0x132 | compact: `{ "casterGuid", "spellId", "hitGuids": [<guid-string>], "misses": [{ "guid", "reason": <u8> }], "runesBefore"?, "runesAfter"?, "runesSpent"?: [{ "index", "passed" }] }` — the rune fields only on a player's cast carrying `CAST_FLAG_RUNE_LIST` (a Death Knight's rune spend or rune activation; `Spell::SendSpellGo`): the ready-rune bit masks before and after the cast (bit n is rune slot n) and, per rune spent, the part of its cooldown passed, 0-255. It is the one packet that says which runes a cast spent; read past the cast targets and the power left, in a guard of its own so a surprise drops the rune fields alone |
+| `SMSG_SPELL_START` | 0x131 | compact: `{ "casterGuid", "spellId", "castTimeMs", "castItemGuid"?, "triggered"?, "targetGuid"? }` — `castItemGuid` is the item the cast was used from, the packet's first guid when it is not the caster's own; `triggered` is `CAST_FLAG_PENDING`, on a cast another spell set off, for which a client starts no cooldown. Each only when so |
+| `SMSG_SPELL_GO` | 0x132 | compact: `{ "casterGuid", "spellId", "hitGuids": [<guid-string>], "misses": [{ "guid", "reason": <u8> }], "castItemGuid"?, "triggered"?, "runesBefore"?, "runesAfter"?, "runesSpent"?: [{ "index", "passed" }] }` — the rune fields only on a player's cast carrying `CAST_FLAG_RUNE_LIST` (a Death Knight's rune spend or rune activation; `Spell::SendSpellGo`): the ready-rune bit masks before and after the cast (bit n is rune slot n) and, per rune spent, the part of its cooldown passed, 0-255. It is the one packet that says which runes a cast spent; read past the cast targets and the power left, in a guard of its own so a surprise drops the rune fields alone |
 | `SMSG_CAST_FAILED` | 0x130 | `{ "spellId", "result": <u8>, "missingItem": <u32?>, "spellFocus": <u32?>, "toolItems": [<u32>]?, "toolCategories": [<u32>]? }` (SpellCastResult code) — the four optional fields are what the core appends for a code whose client error line names a thing (`Spell::WriteCastResultInfo`): the first reagent item missing (`reagents`), the SpellFocusObject.dbc id wanted (`requires_spell_focus`), the tool item ids (`totems`) and the TotemCategory.dbc ids (`totem_category`). The tails of the other codes are left unread |
 | `SMSG_FISH_NOT_HOOKED` | 0x1C8 | `{}` — the bobber was used before a fish bit ("No fish are hooked"), to the angler alone; the cast ends |
 | `SMSG_FISH_ESCAPED` | 0x1C9 | `{}` — a bite was not answered in time ("Your fish got away!"), to the angler alone |
@@ -2719,7 +2722,7 @@ Loot, vendor, inventory:
 | `SMSG_TRAINER_BUY_SUCCEEDED` | 0x1B3 | `{ "guid", "spellId" }` |
 | `SMSG_TRAINER_BUY_FAILED` | 0x1B4 | `{ "guid", "spellId", "reason": <i32> }` — 0 unavailable, 1 not enough money, 2 not enough skill (also level/prerequisites) |
 | `SMSG_INVENTORY_CHANGE_FAILURE` | 0x112 | `{ "result": <u8>, "itemGuid"?, "itemGuid2"?, "requiredLevel"? }` (InventoryResult code) |
-| `SMSG_ITEM_QUERY_SINGLE_RESPONSE` | 0x058 | `{ "itemId", "found", "name"?, "quality"?, "inventoryType"?, "buyPrice"?, "sellPrice"?, "itemLevel"?, "requiredLevel"?, "class"?, "subClass"?, "requiredSkill", "requiredSkillRank", "requiredSkillName"?, "requiredSpell"?, "requiredReputationFaction"?, "requiredReputationRank"?, "requiredReputationFactionName"?, "maxCount", "stackable", "containerSlots", "stats": [{ "type", "value" }], "damage": [{ "min": <f>, "max": <f>, "type" }], "armor", "resistances"?: { "holy"?, "fire"?, ... }, "speedMs", "spells": [{ "spellId", "trigger", "charges", "name"? }], "bonding", "description"?, "startQuest"?, "pageText"?, "block"?, "maxDurability" }` — everything from `requiredSkill` on is the tooltip, read in `HandleItemQuerySingleOpcode`'s order up to `MaxDurability`; sockets, gem properties, duration and holiday are left unread. Zero damage ranges and empty spell slots are dropped; `resistances` only when one is non-zero. Names on `requiredSkill`, `requiredReputationFaction` and each spell are client-cache (SkillLine.dbc, Faction.dbc, Spell.dbc) knowledge like the rest |
+| `SMSG_ITEM_QUERY_SINGLE_RESPONSE` | 0x058 | `{ "itemId", "found", "name"?, "quality"?, "inventoryType"?, "buyPrice"?, "sellPrice"?, "itemLevel"?, "requiredLevel"?, "class"?, "subClass"?, "requiredSkill", "requiredSkillRank", "requiredSkillName"?, "requiredSpell"?, "requiredReputationFaction"?, "requiredReputationRank"?, "requiredReputationFactionName"?, "maxCount", "stackable", "containerSlots", "stats": [{ "type", "value" }], "damage": [{ "min": <f>, "max": <f>, "type" }], "armor", "resistances"?: { "holy"?, "fire"?, ... }, "speedMs", "spells": [{ "spellId", "trigger", "charges", "name"?, "cooldownMs"?, "category"?, "categoryCooldownMs"?, "clientCooldown"? }], "bonding", "description"?, "startQuest"?, "pageText"?, "block"?, "maxDurability" }` — everything from `requiredSkill` on is the tooltip, read in `HandleItemQuerySingleOpcode`'s order up to `MaxDurability`; sockets, gem properties, duration and holiday are left unread. The last four fields of a spell row are on a use effect (`trigger` 0 or 5) alone: the item's own cooldown for it, and the spell's columns ("Spellbook, cooldowns, talents"). Zero damage ranges and empty spell slots are dropped; `resistances` only when one is non-zero. Names on `requiredSkill`, `requiredReputationFaction` and each spell are client-cache (SkillLine.dbc, Faction.dbc, Spell.dbc) knowledge like the rest |
 
 Item name resolution mirrors creature/name queries: on first sight of an item
 entry (item create block, loot window, vendor list, item push, quest reward
@@ -2757,7 +2760,19 @@ nothing). The module does not query the items a book row names, for a
 crafter's book names over a thousand: a consumer sends the
 `CMSG_ITEM_QUERY_SINGLE` (`raw`) for the ones it wants to name, as a client
 does when it draws a recipe. The item a refusal names (`SMSG_CAST_FAILED`'s
-`missingItem`, `toolItems`) is still queried:
+`missingItem`, `toolItems`) is still queried.
+
+And what a client times the spell's cooldowns from, as one object,
+`clientCooldown`, absent for a spell with no timer of any kind: the columns
+`recoveryMs`, `category`, `categoryRecoveryMs`, `startRecoveryMs` and
+`startRecoveryCategory` (the global cooldown), `family` and `familyFlags`
+(three u32, the bits a spell modifier names), `dmgClass`, `attributes`,
+`attributesEx3` and `attributesEx6` of its Spell.dbc row, and `categoryFlags`
+from SpellCategory.dbc. Raw values, zeros left out, off the DBC store a client
+has and not the server's corrected `SpellInfo`; what they add up to is the
+SDK's (`sdk/src/cooldowns.ts`). The same object rides on the rows of
+`SMSG_PET_SPELLS`, on an item template's use effects, and on the 0 ms rows of
+`SMSG_SPELL_COOLDOWN`:
 
 | opcode | id | `data` fields |
 |---|---|---|
@@ -2765,15 +2780,22 @@ does when it draws a recipe. The item a refusal names (`SMSG_CAST_FAILED`'s
 | `SMSG_LEARNED_SPELL` | 0x12B | `{ "spellId", "rank"?, "name"?, … }` |
 | `SMSG_REMOVED_SPELL` | 0x203 | `{ "spellId" }` |
 | `SMSG_SUPERCEDED_SPELL` | 0x12C | `{ "supersededSpellId", "spellId", "rank"?, "name"?, … }` — the old rank leaves the book, `spellId` replaces it (a `SMSG_LEARNED_SPELL` for the new id follows) |
-| `SMSG_SPELL_COOLDOWN` | 0x134 | `{ "guid", "flags": <u8>, "cooldowns": [{ "spellId", "cooldownMs" }] }` — cooldowns that just started for `guid` (self or pet); `flags & 1` = the GCD was triggered too; a 0 ms entry is a GCD-only marker |
-| `SMSG_COOLDOWN_EVENT` | 0x135 | `{ "spellId", "guid" }` — "start the timer you already know for this spell": the duration is Spell.dbc knowledge the module does not serve |
+| `SMSG_SPELL_COOLDOWN` | 0x134 | `{ "guid", "flags": <u8>, "cooldowns": [{ "spellId", "cooldownMs" }] }` — cooldowns that just started for `guid` (self or pet); `flags & 1` = the GCD was triggered too; a 0 ms entry is a GCD-only marker, and carries its spell's `clientCooldown`, for it is in nobody's book (a weapon swap in combat) |
+| `SMSG_COOLDOWN_EVENT` | 0x135 | `{ "spellId", "guid" }` — "start the timer you already know for this spell": the duration is in the spell's `clientCooldown`, or in its item's use effect |
 | `SMSG_CLEAR_COOLDOWN` | 0x1DE | `{ "spellId", "guid" }` |
+| `SMSG_MODIFY_COOLDOWN` | 0x491 | `{ "spellId", "guid", "deltaMs": <i32> }` — a running cooldown's end moves by `deltaMs` (`Player::ModifySpellCooldown`) |
+| `SMSG_ITEM_COOLDOWN` | 0x0B0 | `{ "itemGuid", "spellId" }` — an item with a use effect was just put on, and its use waits 30 s (`Player::ApplyEquipCooldown`; the length is the client's own) |
+| `SMSG_SET_FLAT_SPELL_MODIFIER` | 0x266 | `{ "bit": <u8>, "op": <u8>, "total": <i32> }` — what the character's talents, glyphs and auras together add to one property of its spells with family bit `bit` (0-95): the whole total each time (`Player::AddSpellMod`, one packet a bit). Two ops are served, 11 the cooldown and 21 the global cooldown, in ms; the others are dropped and counted. The reattach replay restates every total that is not zero |
+| `SMSG_SET_PCT_SPELL_MODIFIER` | 0x267 | the same, in percent of the base |
 | `SMSG_TALENTS_INFO` | 0x4C0 | `{ "pet": false, "unspentPoints", "specCount", "activeSpec", "specs": [{ "talents": [{ "talentId", "rank" }], "glyphs": [{ "slot", "glyphId", "spellId"?, "name"? }] }] }` — `rank` is 0-based; `glyphs` are the spec's six glyph slots, slot = index, `glyphId` the `GlyphProperties.dbc` id (0 empty) with the glyph's spell and its `Spell.dbc` name beside it. The pet form is `{ "pet": true }` only (the pet bar itself is `SMSG_PET_SPELLS`; pet talents have not been asked for). Sent on login, level-up, after every `CMSG_LEARN_TALENT`, on spec change, and after a successful talent reset |
 | `MSG_TALENT_WIPE_CONFIRM` | 0x2AA | `{ "guid", "cost": <u32 copper>, "nothingToReset": <bool> }` — the trainer's "unlearn all talents?" dialog (`Player::SendTalentWipeConfirm`) after its unlearn gossip option; a client answers yes by echoing the opcode with the guid (raw). `nothingToReset` is the guid-0/cost-0 form `HandleTalentWipeConfirmOpcode` sends back when there are no talents to reset or the money is short; a successful reset has no packet of its own — `SMSG_TALENTS_INFO` follows with every rank gone |
 | `WB_TALENT_TREE` | 0xFF08 | `{ "class": <u8>, "unspentPoints": <u32>, "tabs": [{ "tabId", "name"?, "page", "talents": [{ "talentId", "name"?, "row", "col", "maxRank", "ranks": [<spellId> × maxRank], "dependsOn"?, "dependsOnRank"? }] }] }` — the answer to the `talent_tree` action: every TalentTab.dbc tab whose class mask holds the character's class, in page order, and every Talent.dbc row in it sorted by row then column. `name` on a tab is the client's TalentTab.dbc text (the module reads the file: `dbc/TalentTab.dbc`, 24 fields, record size 96, refused otherwise), on a talent the first rank spell's Spell.dbc name; `dependsOnRank` is 0-based. What the talent frame draws, nothing more — no icons, no tooltips, and no server-side state (the ranks learned are `SMSG_TALENTS_INFO`'s, joined by the SDK) |
 
-The cooldown opcodes rarely fire. A client derives a cooldown from its own
-Spell.dbc, so the core sends only what it cannot derive. For a player's own
+The cooldown opcodes rarely fire. A client starts a cooldown itself, from its
+own Spell.dbc: the global one at its own `SMSG_SPELL_START`, the spell's at its
+own `SMSG_SPELL_GO`, under the modifiers above and, for the global one, the
+haste in its own `UNIT_MOD_CAST_SPEED` (`castSpeed` on self, below). So the
+core sends only what a client cannot derive. For a player's own
 cast, `Player::AddSpellAndCategoryCooldowns` sends `SMSG_SPELL_COOLDOWN` only
 when a `SPELL_AURA_MOD_COOLDOWN` aura changed the recovery of a spell the
 player knows, plus the category siblings of the few spells the core
@@ -2789,6 +2811,12 @@ the core, not yet observed). A cooldown started without a packet still
 persists through a logout and comes back at the next login in
 `SMSG_INITIAL_SPELLS.cooldowns[]`, which is where a relog after a Hearthstone
 reads its remaining time.
+
+Observation-contract note (docs/CONTRACTS.md): the columns are client-cache
+knowledge over ids the client holds, as rank and name are; the modifiers, the
+cast's item and its triggered flag, and `castSpeed` are in packets the client is
+sent. Nothing here says when the server thinks a spell is ready: where the
+core's own corrections part from the DBC, the client's time is what is served.
 
 Reputation. The wire keys factions by their
 `Faction.dbc` reputation index (`repListId`), not the faction id; the module
@@ -2822,7 +2850,7 @@ every change. Pet talents (`CMSG_PET_LEARN_TALENT`, the pet form of
 
 | opcode | id | `data` fields |
 |---|---|---|
-| `SMSG_PET_SPELLS` | 0x179 | `{ "guid", "removed": <bool> }` when the bar is removed (guid 0: the pet died, was dismissed or abandoned); otherwise `{ "guid", "removed": false, "family": <u16>, "durationMs": <u32>, "reactState": <u8>, "commandState": <u8>, "flags": <u16>, "actionBar": [{ "slot", "type": <u8>, "command"? | "reaction"? | "spellId"?, "autocast"?, "rank"?, "name"? }] × 10, "spells": [{ "spellId", "active": <u8>, "autocast", "rank"?, "name"? }], "cooldowns": [{ "spellId", "category", "cooldownMs", "categoryCooldownMs" }] }` — `Player::PetSpellInitialize` (and the possess / charm / vehicle variants, same layout). `type` is the wire's button type: 0x07 a command (0 stay, 1 follow, 2 attack, 3 abandon), 0x06 a react state (0 passive, 1 defensive, 2 aggressive), 0x01 / 0x81 / 0xC1 a spell (passive / castable / autocast on); `active` on a spell row is the same byte. `family` is CreatureFamily.dbc (0 for demons); `durationMs` 0 is a permanent pet. Sent on summon, tame, login with a pet out, and after every bar, react or autocast change |
+| `SMSG_PET_SPELLS` | 0x179 | `{ "guid", "removed": <bool> }` when the bar is removed (guid 0: the pet died, was dismissed or abandoned); otherwise `{ "guid", "removed": false, "family": <u16>, "durationMs": <u32>, "reactState": <u8>, "commandState": <u8>, "flags": <u16>, "actionBar": [{ "slot", "type": <u8>, "command"? | "reaction"? | "spellId"?, "autocast"?, "rank"?, "name"?, "clientCooldown"? }] × 10, "spells": [{ "spellId", "active": <u8>, "autocast", "rank"?, "name"?, "clientCooldown"? }], "cooldowns": [{ "spellId", "category", "cooldownMs", "categoryCooldownMs" }] }` — `Player::PetSpellInitialize` (and the possess / charm / vehicle variants, same layout). `type` is the wire's button type: 0x07 a command (0 stay, 1 follow, 2 attack, 3 abandon), 0x06 a react state (0 passive, 1 defensive, 2 aggressive), 0x01 / 0x81 / 0xC1 a spell (passive / castable / autocast on); `active` on a spell row is the same byte. `family` is CreatureFamily.dbc (0 for demons); `durationMs` 0 is a permanent pet. Sent on summon, tame, login with a pet out, and after every bar, react or autocast change |
 | `SMSG_PET_ACTION_FEEDBACK` | 0x2C6 | `{ "feedback": <u8> }` — 1 the pet is dead, 2 nothing to attack, 3 cannot attack that target |
 | `SMSG_PET_TAME_FAILURE` | 0x173 | `{ "result": <u8> }` — `PetTameFailure`: 1 invalid creature, 2 too many, 3 already owned, 4 not tameable, 5 another summon active, 6 units can't tame, 7 no pet available, 8 internal error, 9 too high level, 10 dead, 11 not dead, 12 can't control exotic, 13 unknown |
 | `SMSG_PET_CAST_FAILED` | 0x138 | `{ "spellId", "result": <u8>, "rank"?, "name"? }` — the `SMSG_CAST_FAILED` layout for a spell the pet was told to cast |
